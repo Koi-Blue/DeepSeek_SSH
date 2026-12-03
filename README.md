@@ -11,7 +11,7 @@ Android 1.4.0 可在同一个应用内分别保存并切换 DSH 和 CDX，首次
 
 ## 安装与连接
 
-Android APK 和桌面插件 ZIP 在 [release-packages 分支](https://github.com/Koi-Blue/DeepSeek_SSH/tree/release-packages) 管理。也可以从本仓库安装桌面插件，并按 [Android 打包说明](android/README.md#本机打包) 构建 APK。
+Android APK 和桌面插件 ZIP 在 [release-packages/v1.4.0 分支](https://github.com/Koi-Blue/DeepSeek_SSH/tree/release-packages/v1.4.0) 管理。也可以从本仓库安装桌面插件，并按 [Android 打包说明](android/README.md#本机打包) 构建 APK。
 
 1. 在 DSH 的「插件 → 添加插件」中选择源码里的 `desktop-link/`，或解压 `DSH-Remote-Relay-1.4.0.zip` 并选择包含 `package.json` 的目录。安装后启用「手机接力」。
 2. 从 DSH 侧栏进入「插件」，在已安装插件中打开「手机接力」，在详情页查看连接状态和配置设备。首次连接时，输入自己选定的连接 ID 和密码，再登录。ID 为 3–64 位英文字母、数字、点、横线或下划线，首位为英文字母或数字，大小写等价。密码最少 12 个字符，双方需输入完全相同的密码。
