@@ -1,0 +1,4 @@
+/.gocache/
+/dist/
+/state.json
+/state.json.lock

@@ -1,0 +1,30 @@
+[Unit]
+Description=DSH desktop and Android relay
+After=network.target
+
+[Service]
+Type=simple
+User=dsh-relay
+Group=dsh-relay
+StateDirectory=dsh-relay
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/dsh-relay
+Environment=DSH_RELAY_HOST=127.0.0.1
+Environment=DSH_RELAY_PORT=8787
+Environment=DSH_RELAY_STATE=/var/lib/dsh-relay/state.json
+ExecStart=/opt/dsh-relay/dsh-relay serve
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

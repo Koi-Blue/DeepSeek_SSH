@@ -1,0 +1,12 @@
+{
+  "name": "deepseek-ssh-local",
+  "interface": { "displayName": "DeepSeek SSH 本地插件" },
+  "plugins": [
+    {
+      "name": "cdx-remote-relay",
+      "source": { "source": "local", "path": "./cdx-remote-relay" },
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
+      "category": "Productivity"
+    }
+  ]
+}

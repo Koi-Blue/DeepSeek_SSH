@@ -1,0 +1,41 @@
+# Generated release packages
+/android/*.apk
+/desktop-link/release/
+/codex-link/release/*.zip
+/codex-link/release/cdx-remote-relay/
+
+# Local build and editor files
+node_modules/
+__pycache__/
+*.pyc
+.idea/
+.DS_Store
+Thumbs.db
+
+# Local configuration, signing material, and deployment credentials
+.env
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+*.credential.xml
+*.key
+*.pem
+*.p12
+*.pfx
+*.jks
+*.keystore
+dsh-remote-password.xml
+desktop.json
+bridge.json
+*.binding-v2
+*.binding-v2.*
+
+# Relay state and private provisioning output
+state.json
+state.json.lock
+.dsh-state-*
+account.json
+bootstrap.json
+code.json
+/relay/secrets/

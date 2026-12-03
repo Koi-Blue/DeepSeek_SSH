@@ -1,0 +1,7 @@
+.gradle/
+.kotlin/
+.smoke-avd/
+**/build/
+local.properties
+*.keystore
+*.jks

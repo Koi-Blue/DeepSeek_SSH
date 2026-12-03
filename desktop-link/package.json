@@ -1,0 +1,25 @@
+{
+  "name": "dsh-plugin-remote-relay",
+  "version": "1.4.0",
+  "description": "Connect the existing DeepSeek Harness desktop sessions to the Android relay client",
+  "private": true,
+  "type": "module",
+  "main": "src/plugin.mjs",
+  "engines": { "node": ">=22", "dsh": ">=0.2.2-rc.3 <0.2.3-0" },
+  "exports": {
+    ".": "./src/plugin.mjs",
+    "./client": "./src/client.js",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.png"
+  },
+  "dsh": {
+    "bundle": { "patch": ["./cordis.patch.yml"] },
+    "client": {
+      "platform": "web",
+      "inject": ["@deepseek-ai/dsh-client-ui-plugin-manager"]
+    }
+  },
+  "files": ["src", "vendor/ws", "locale", "icon.png", "cordis.patch.yml", "README.md", "DETAIL.md"],
+  "scripts": { "test": "node --test test/*.test.mjs" }
+}

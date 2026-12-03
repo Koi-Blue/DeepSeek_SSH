@@ -1,0 +1,16 @@
+{
+  "name": "cdx-remote-relay",
+  "version": "0.1.0",
+  "description": "Connect the DSH Remote Android app to native Codex desktop conversations through a local bridge.",
+  "author": { "name": "DeepSeek_SSH" },
+  "mcpServers": "./mcp.json",
+  "interface": {
+    "displayName": "CDX 手机接力",
+    "shortDescription": "查看 Codex 手机接力状态",
+    "longDescription": "通过 Windows 本地桥接和现有加密中继，在 Android 上接力已登记工作区的 Codex 原会话。",
+    "developerName": "DeepSeek_SSH",
+    "category": "Productivity",
+    "capabilities": ["Interactive"],
+    "defaultPrompt": "检查 CDX 手机接力的连接状态。"
+  }
+}
