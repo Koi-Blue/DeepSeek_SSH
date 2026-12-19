@@ -41,6 +41,8 @@ function signIn(proof) {
 }
 
 async function startHost() {
+    // DSH 0.3 requires a fresh parent credential over IPC before it can become ready.
+    const secret = randomBytes(32).toString('base64url');
     host = spawn(join(app, 'DeepSeek Harness.exe'), [
         '--expose-internals', join(bundled, 'node_modules/@deepseek-ai/dsh-desktop-host/lib/index.js'),
         bundled, profile, join(app, 'resources/runtime/primary-runtime'),
@@ -54,14 +56,25 @@ async function startHost() {
     let ready;
     while (!ready) {
         const [message] = await once(host, 'message', { signal: startup });
+        if (message.type === 'starting') host.send({ type: 'desktop-auth', secret });
         if (message.type === 'fatal') throw new Error('Isolated Desktop Host failed to start');
         if (message.type === 'ready') ready = message;
     }
-    const owner = await fetch(ready.url, { redirect: 'manual', signal: AbortSignal.timeout(5000) });
-    const cookie = owner.headers.getSetCookie().map((value) => value.split(';', 1)[0]).join('; ');
-    assert(cookie, 'Expected a local DSH owner cookie');
     const endpoint = new URL('/api/dsh-remote-relay/status', ready.url);
     assert.equal((await fetch(endpoint)).status, 401);
+    let cookie = 'dsh-desktop-session=' + secret;
+    const status = () => fetch(endpoint, { headers: { cookie }, signal: AbortSignal.timeout(5000) });
+    let response = await status();
+    if (response.status === 401) {
+        // DSH 0.2 issues the owner cookie from its authenticated startup URL.
+        const owner = await fetch(ready.url, { redirect: 'manual', signal: AbortSignal.timeout(5000) });
+        cookie = owner.headers.getSetCookie().map(value => value.split(';', 1)[0]).join('; ');
+        assert(cookie, 'Expected a local DSH owner cookie');
+        response = await status();
+    }
+    assert.equal(response.status, 200, 'DSH did not load the relay status endpoint');
+    const { capabilities } = await response.json();
+    assert(capabilities.sessions.read && capabilities.sessions.write, 'DSH session API unavailable');
     mutate = (action, body) => fetch(endpoint, {
         method: 'POST',
         headers: { cookie, 'x-dsh-remote-action': action, 'content-type': 'application/json' },

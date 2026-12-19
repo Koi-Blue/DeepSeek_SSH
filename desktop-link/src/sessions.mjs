@@ -250,7 +250,7 @@ export function createSessionOperations(ctx, questions) {
     const archived = archivedSessions(host);
     const { items } = await read(host, 'list', {}, signal, result => Array.isArray(result?.items)
       && result.items.every(item => typeof item?.sessionId === 'string'));
-    return items.filter(item => item.origin !== 'subagent' && !archived.has(item.sessionId));
+    return items.filter(item => item.origin !== 'subagent' && item.origin !== 'side' && !archived.has(item.sessionId));
   }
 
   async function requireSession(host, id, signal) {

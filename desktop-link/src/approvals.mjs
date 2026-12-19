@@ -37,7 +37,14 @@ export function questionApproval(sessionId, nativeId, items) {
 
   const kind = intent.kind === 'plan-review' ? 'plan' : 'permission';
   if (kind === 'permission') {
-    const actions = [intent.approve, intent.reject, ...(intent.always === undefined ? [] : [intent.always])];
+    const actions = [intent.approve, intent.reject];
+    // DSH 0.3 pairs persistent allow and deny. 0.2 offered only persistent allow.
+    if (intent.remember !== undefined) {
+      if (intent.always !== undefined || !intent.remember || typeof intent.remember !== 'object' || Array.isArray(intent.remember)) return null;
+      actions.push(intent.remember.approve, intent.remember.reject);
+    } else if (intent.always !== undefined) {
+      actions.push(intent.always);
+    }
     if (actions.length !== labels.length || new Set(actions).size !== labels.length || !actions.every(label => labels.includes(label))) return null;
   }
   return {

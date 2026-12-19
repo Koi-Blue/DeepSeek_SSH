@@ -6,14 +6,14 @@ Windows 上的 DSH 保存会话并执行任务。Android 通过自建中继查�
 
 Android 1.4.0 可在同一个应用内分别保存并切换 DSH 和 CDX，首次升级会迁移原来的 DSH 授权。两个桌面端使用同一个中继时，各自需要一份桌面部署配置和一组独立的连接 ID、密码。切换设备和撤销授权是两个独立操作。
 
-- DSH 的工具权限、应用访问权限和计划审阅可在测试通过的 DSH 0.2.2-rc.5 上经由手机接力插件 1.4.0 提交。应用按宿主实际能够同步的请求显示审批按钮。
+- 手机接力插件 1.4.1 新增对 DSH 0.3.0-rc.3 的支持，保留对 0.2.2-rc.3 至 0.2.2 正式版的支持。手机可处理宿主提供的工具权限、应用访问权限和计划审阅，包括新版应用权限中的「始终允许」和「始终拒绝」。
 - CDX 源码在 [codex-link](codex-link/README.md)。CDX 桥接需要连接 Windows Codex 桌面正在使用的同一个 App Server，具备共享连接后才能接力原会话。
 
 ## 安装与连接
 
-Android APK 和桌面插件 ZIP 在 [release-packages/v1.4.0 分支](https://github.com/Koi-Blue/DeepSeek_SSH/tree/release-packages/v1.4.0) 管理。也可以从本仓库安装桌面插件，并按 [Android 打包说明](android/README.md#本机打包) 构建 APK。
+从 [release-packages/v1.4.1 分支](https://github.com/Koi-Blue/DeepSeek_SSH/tree/release-packages/v1.4.1) 下载桌面插件 1.4.1 和 Android 1.4.0。也可以从本仓库安装桌面插件，并按 [Android 打包说明](android/README.md#本机打包) 构建 APK。
 
-1. 在 DSH 的「插件 → 添加插件」中选择源码里的 `desktop-link/`，或解压 `DSH-Remote-Relay-1.4.0.zip` 并选择包含 `package.json` 的目录。安装后启用「手机接力」。
+1. 在 DSH 的「插件 → 添加插件」中选择源码里的 `desktop-link/`，或解压 `DSH-Remote-Relay-1.4.1.zip` 并选择包含 `package.json` 的目录。安装后启用「手机接力」。升级后若插件未启用，请重新启用并重启 DSH。已有配对可继续使用，无需点击「忘记设备」。
 2. 从 DSH 侧栏进入「插件」，在已安装插件中打开「手机接力」，在详情页查看连接状态和配置设备。首次连接时，输入自己选定的连接 ID 和密码，再登录。ID 为 3–64 位英文字母、数字、点、横线或下划线，首位为英文字母或数字，大小写等价。密码最少 12 个字符，双方需输入完全相同的密码。
 3. 安装 `DSH-Remote-1.4.0.apk`，支持 Android 8.0 及以上，可覆盖安装同一发行签名的旧版。首次登录时，在默认中继 `https://150.158.155.182` 上输入同一个 ID 和密码。已登录的设备可以继续使用保存的授权。
 4. 连接授权会保存。短暂断网、休眠或重启后，两端会用保存的授权恢复，无需重复输入。任何一端主动选择忘记设备后，双方授权都会撤销。需要重新连接时，先在 DSH 登录，再在 Android 输入相同的 ID 和密码。如果当前端无法连接中继，恢复网络后重试忘记操作即可。

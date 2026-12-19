@@ -182,6 +182,59 @@ test('plan review and application permission decisions return the caller-provide
   assert.equal(f.posted.length, 1);
 });
 
+test('application approvals preserve the exact offered actions across DSH versions', async t => {
+  const f = await fixture(t);
+  const approve = 'Allow for this session';
+  const reject = 'Deny';
+  const remember = { approve: 'Always allow', reject: 'Always deny' };
+  for (const [extra, labels] of [
+    [{}, [approve, reject]],
+    [{ always: remember.approve }, [approve, reject, remember.approve]],
+    [{ remember }, [approve, reject, remember.approve, remember.reject]],
+  ]) {
+    const item = {
+      id: 'cua-app-access', question: 'Allow control of this app?', detail: 'Application access scope',
+      options: labels.map(label => ({ label })), intent: { kind: 'approval', approve, reject, ...extra },
+    };
+    for (const label of labels) {
+      const eventId = 'permission-' + f.posted.length;
+      await f.send({ type: 'waterfall', event: 'user-questions/request', eventId, agentId: 'session-one', request: { questions: [item] } });
+      const [approval] = f.list().pendingApprovals;
+      assert.equal(approval.kind, 'permission');
+      assert.deepEqual(approval.choices.map(choice => choice.label), labels);
+      const choice = approval.choices.find(choice => choice.label === label);
+      await f.resolve(approval.id, choice.id);
+      assert.deepEqual(f.posted.at(-1), {
+        clientId: 'client', eventId,
+        outcome: { kind: 'result', value: { answers: [{ id: item.id, selected: [label] }] } },
+      });
+    }
+  }
+});
+
+test('ambiguous or incomplete persistent permissions stay on desktop', async t => {
+  const f = await fixture(t);
+  const remember = { approve: 'Always allow', reject: 'Always deny' };
+  for (const [extra, persistent] of [
+    [{ remember: null }, []],
+    [{ remember: { approve: remember.approve } }, [remember.approve]],
+    [{ remember }, [remember.approve]],
+    [{ remember }, [remember.approve, 'Unknown option']],
+    [{ remember: { ...remember, reject: 'Deny' } }, [remember.approve, remember.reject]],
+    [{ remember, always: remember.approve }, [remember.approve, remember.reject]],
+  ]) {
+    const item = {
+      id: 'cua-app-access', question: 'Allow control of this app?', detail: 'Application access scope',
+      options: ['Allow', 'Deny', ...persistent].map(label => ({ label })),
+      intent: { kind: 'approval', approve: 'Allow', reject: 'Deny', ...extra },
+    };
+    await f.send({ type: 'waterfall', event: 'user-questions/request', eventId: 'permission', agentId: 'session-one', request: { questions: [item] } });
+    assert.deepEqual(f.list(), { status: 'waiting_for_approval', pendingQuestions: [] });
+    await f.send({ type: 'cancel', eventId: 'permission' });
+  }
+  assert.deepEqual(f.posted, []);
+});
+
 test('continued plan approvals use the native resumable question path and keep their identity', async t => {
   const f = await fixture(t);
   const plan = { id: 'plan-question', question: 'Review the plan', detail: '# Existing plan',

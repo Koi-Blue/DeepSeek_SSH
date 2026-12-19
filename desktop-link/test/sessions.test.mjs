@@ -112,6 +112,25 @@ const replySession = request('sessions.reply', { sessionId: 'session-one', promp
 const createSession = request('sessions.create', { workspaceId: 'workspace-one' });
 const hasCode = code => error => error?.code === code;
 
+test('side chats, subagents and archived sessions cannot be listed or targeted by ID', async () => {
+  const { ctx, controller, registry, writes } = capableHost();
+  registry.archivedSessionIds = ['archived'];
+  controller.list = async () => ({ items: [
+    { sessionId: 'regular' }, { sessionId: 'rewound', origin: 'rewind' },
+    { sessionId: 'side', origin: 'side' }, { sessionId: 'child', origin: 'subagent' },
+    { sessionId: 'archived' },
+  ] });
+  const operations = createSessionOperations(ctx);
+  const list = await operations.call(request('sessions.list'));
+  assert.deepEqual(list.map(item => item.id), ['regular', 'rewound']);
+  for (const sessionId of ['side', 'child', 'archived']) {
+    for (const op of ['sessions.get', 'sessions.reply', 'sessions.answer', 'sessions.resolveApproval']) {
+      await assert.rejects(operations.call(request(op, { sessionId, prompt: 'test' })), hasCode('not_found'));
+    }
+  }
+  assert.deepEqual(writes, []);
+});
+
 test('missing core writer keeps the list and history readable but blocks all remote writing', async () => {
   const { ctx, controller, writes } = capableHost();
   delete controller.prompt;
