@@ -75,7 +75,7 @@ internal fun ConnectionSetup(
                 BrandMark(Modifier.size(42.dp))
                 Text(if (onClose == null) "连接你的电脑" else "添加电脑", style = MaterialTheme.typography.headlineMedium)
                 Text(
-                    "输入电脑端「手机接力」设置的连接 ID 和密码。",
+                    "输入电脑端 DSH「手机接力」设置的连接 ID 和密码。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -91,7 +91,7 @@ internal fun ConnectionSetup(
                         value = name,
                         onValueChange = { name = it.take(80) },
                         label = { Text("连接名称（可选）") },
-                        placeholder = { Text("例如 DSH 或 Codex") },
+                        placeholder = { Text("例如办公电脑或家用电脑") },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
                         enabled = !state.busy,

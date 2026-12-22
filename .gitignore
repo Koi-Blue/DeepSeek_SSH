@@ -1,8 +1,6 @@
 # Generated release packages
 /android/*.apk
 /desktop-link/release/
-/codex-link/release/*.zip
-/codex-link/release/cdx-remote-relay/
 
 # Local build and editor files
 node_modules/
@@ -27,7 +25,6 @@ Thumbs.db
 *.keystore
 dsh-remote-password.xml
 desktop.json
-bridge.json
 *.binding-v2
 *.binding-v2.*
 

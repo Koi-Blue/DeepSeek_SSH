@@ -31,7 +31,7 @@ export function connectRelay(configuration, operations, onState, onPresence, Soc
     onState('online');
     // Keep the scoped request channel available during a Host capability
     // failure so the phone can receive the reason and any supported reads.
-    send(ws, { type: 'desktop.status', ready: configuration.isReady?.() ?? true });
+    send(ws, { type: 'desktop.status', ready: true });
   }
 
   async function handleRequest(request) {

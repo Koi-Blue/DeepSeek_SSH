@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-remote-relay",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "description": "Connect the existing DeepSeek Harness desktop sessions to the Android relay client",
   "private": true,
   "type": "module",

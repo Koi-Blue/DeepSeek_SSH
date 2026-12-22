@@ -1,8 +1,0 @@
-{
-  "appServer": {
-    "socketPath": "C:/Users/YourName/AppData/Local/CodexShared/app-server.sock"
-  },
-  "workspaces": [
-    { "path": "C:/Projects/YourProject", "name": "YourProject" }
-  ]
-}

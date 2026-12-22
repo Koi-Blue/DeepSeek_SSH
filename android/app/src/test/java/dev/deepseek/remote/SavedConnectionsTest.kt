@@ -15,7 +15,7 @@ class SavedConnectionsTest {
         RemoteCredentials(checkNotNull(relayOrigin(origin)), token, desktopId, key)
 
     @Test
-    fun keepsTheExistingAuthorizationWhenAddingAndSwitchingConnections() {
+    fun keepsExistingAuthorizationWhenSwitchingDshComputersOnTheSameRelay() {
         val dsh = credentials("https://relay.example", "desktop-dsh", "original-token")
         val legacyPayload = JSONObject()
             .put("relay", dsh.relay.toString())
@@ -25,17 +25,17 @@ class SavedConnectionsTest {
 
         val initial = decodeSavedConnections(legacyPayload)
         assertEquals(dsh, initial.active?.credentials)
-        val codex = SavedConnection("Codex", credentials("https://relay.example", "desktop-codex", "codex-token"))
-        val added = initial.add(codex)
-        assertEquals(codex, added.active)
+        val home = SavedConnection("家用电脑", credentials("https://relay.example", "desktop-home", "home-token"))
+        val added = initial.add(home)
+        assertEquals(home, added.active)
         assertEquals(2, added.entries.size)
 
         val switched = added.copy(activeId = initial.activeId)
         val encoded = encodeSavedConnections(switched)
         assertFalse(encoded.toString().contains("password"))
         assertEquals(switched, decodeSavedConnections(JSONObject(encoded.toString())))
-        assertEquals(dsh, switched.remove(codex.id).active?.credentials)
-        assertEquals(codex, switched.remove(checkNotNull(initial.activeId)).active)
+        assertEquals(dsh, switched.remove(home.id).active?.credentials)
+        assertEquals(home, switched.remove(checkNotNull(initial.activeId)).active)
     }
 
     @Test
