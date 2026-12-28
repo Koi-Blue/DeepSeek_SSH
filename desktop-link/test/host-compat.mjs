@@ -13,10 +13,15 @@ const manifest = JSON.parse(await readFile(join(source, 'package.json'), 'utf8')
 const name = 'dsh-plugin-remote-relay';
 assert.equal(manifest.name, name);
 assert.equal(evaluatePluginCompatibility(manifest), undefined);
-for (const version of ['0.2.2-rc.3', '0.2.2-rc.5', '0.2.2', '0.3.0-rc.3', '0.3.0']) {
+// DSH includes prereleases in its range checks. Exercise upgrades with its own matcher.
+for (const version of [
+  '0.2.2-rc.3', '0.2.2-rc.5', '0.2.2', '0.2.3-alpha.1', '0.2.3',
+  '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0', '0.3.1-rc.1', '0.4.0-rc.1', '0.4.0',
+  '0.5.0-beta.1', '1.0.0-rc.1', '1.0.0',
+]) {
   assert.equal(evaluatePluginCompatibility(manifest, {}, version), undefined, version);
 }
-for (const version of ['0.2.2-rc.2', '0.2.3-alpha.1', '0.3.0-rc.2', '0.3.1-rc.1']) {
+for (const version of ['0.2.1', '0.2.2-alpha.1', '0.2.2-rc.2']) {
   assert.equal(evaluatePluginCompatibility(manifest, {}, version)?.exempted, false, version);
 }
 

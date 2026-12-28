@@ -138,17 +138,17 @@ const inviteHTML = `
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{{.}} · DSH 手机接力</title>
+  <title>{{.}} · DSH 远程接力</title>
   <style>` + inviteCSS + `</style>
 </head>
 <body>{{end}}
 
 {{define "end"}}</body></html>{{end}}
-{{define "brand"}}<header class="top"><div class="wrap"><span class="brand">DSH · 手机接力</span></div></header>{{end}}
+{{define "brand"}}<header class="top"><div class="wrap"><span class="brand">DSH · 远程接力</span></div></header>{{end}}
 {{define "error"}}{{if .Error}}<p class="feedback error" role="alert">{{.Error}}</p>{{end}}{{end}}
 {{define "notice"}}{{if .Notice}}<p class="feedback" role="status">{{.Notice}}</p>{{end}}{{end}}
 {{define "admin-header"}}<header class="top"><div class="wrap">
-  <a class="brand" href="` + inviteAdminPath + `">DSH · 手机接力</a>
+  <a class="brand" href="` + inviteAdminPath + `">DSH · 远程接力</a>
   <form action="` + inviteAdminPath + `/logout" method="post">
     <input type="hidden" name="csrf" value="{{.CSRF}}"><button class="secondary small" type="submit">退出</button>
   </form>
@@ -317,15 +317,15 @@ const inviteHTML = `
 {{template "head" "下载桌面配置"}}
 {{template "brand"}}
 <main class="wrap compact">
-  <div class="heading"><h1>下载桌面配置</h1><p class="lede">在要连接的 Windows 电脑上领取配置，完成 DSH 与安卓端的配对。</p></div>
+  <div class="heading"><h1>下载桌面配置</h1><p class="lede">在运行 DSH 会话的主机上领取配置。用来访问它的另一台电脑或手机只需要连接 ID 和密码。</p></div>
   {{template "error" .}}
   {{if .Available}}
   <section class="panel stack" aria-labelledby="install-title">
-    <h2 id="install-title">在 Windows 上配置</h2>
+    <h2 id="install-title">配置 Windows 或 Linux 主机</h2>
     <ol class="steps">
-      <li>下载 <code>desktop.json</code>，将文件放到 <code>%LOCALAPPDATA%\DeepSeek_SSH\desktop.json</code>。如果文件夹不存在，请先创建。</li>
-      <li>在 DSH 的「手机接力」插件中输入你自己的 ID 和至少 12 个字符的密码，点击「登录并保存」。</li>
-      <li>在安卓端连接同一中继，输入同一组 ID 和密码。{{if .RelayURL}}中继地址为 <code>{{.RelayURL}}</code>。{{end}}</li>
+      <li>下载 <code>desktop.json</code>。Windows 用户将文件保存到 <code>%LOCALAPPDATA%\DeepSeek_SSH\desktop.json</code>。Linux 用户保存到 <code>~/.deepseek-ssh/desktop.json</code>，目录权限设为 700，文件权限设为 600。如目录不存在，请先创建。</li>
+      <li>在主机的 DSH「远程接力」插件中选择「共享本机」，输入你自己的 ID 和至少 12 个字符的密码，点击「登录并保存」。</li>
+      <li>在另一台电脑选择「连接其他电脑」，输入同一组 ID 和密码，核对两台电脑的六位校验码后在主机批准。手机新登录时，先在主机点击「允许手机登录」，再在安卓应用中登录。两种操作均需在 3 分钟内完成。{{if .RelayURL}}中继地址为 <code>{{.RelayURL}}</code>。{{end}}</li>
     </ol>
     <dl class="properties">
       <div><dt>剩余名额</dt><dd>{{.Remaining}}</dd></div>

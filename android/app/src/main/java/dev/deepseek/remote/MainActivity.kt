@@ -7,56 +7,23 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ChatBubbleOutline
-import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.LinkOff
-import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import dev.deepseek.remote.ui.PocketTheme
-import dev.deepseek.remote.ui.SessionDesk
-import dev.deepseek.remote.ui.SessionConversation
-import dev.deepseek.remote.ui.ConnectionSetup
-import dev.deepseek.remote.ui.NewSessionSheet
-import dev.deepseek.remote.ui.SyncNotice
-import dev.deepseek.remote.ui.RemoteHome
-import dev.deepseek.remote.ui.RemoteSettings
+import dev.deepseek.remote.ui.*
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val model: RemoteModel by viewModels()
@@ -82,56 +49,68 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class RemoteSection(val label: String, val icon: ImageVector) {
-    Home("主页", Icons.Outlined.Home),
-    Chats("聊天", Icons.Outlined.ChatBubbleOutline),
-    Settings("设置", Icons.Outlined.Settings),
-}
-
 @Composable
 private fun RemoteApp(state: RemoteState, model: RemoteModel) {
-    var create by rememberSaveable { mutableStateOf(false) }
     var forget by rememberSaveable { mutableStateOf(false) }
+    var settings by rememberSaveable { mutableStateOf(false) }
     var addConnection by rememberSaveable { mutableStateOf(false) }
     var preferredWorkspace by rememberSaveable { mutableStateOf<String?>(null) }
-    var section by rememberSaveable { mutableStateOf(RemoteSection.Home) }
-    val sectionState = rememberSaveableStateHolder()
+    var draft by rememberSaveable { mutableStateOf("") }
+    var searchRequested by remember { mutableStateOf(false) }
+    val screenState = rememberSaveableStateHolder()
+    val drawer = rememberDrawerState(DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
+    val focus = LocalFocusManager.current
     val selected = state.selectedId
 
-    BackHandler(enabled = !create && !forget && (addConnection || selected != null || section != RemoteSection.Home)) {
-        if (addConnection) {
-            if (!state.mutationBusy) {
+    fun openDrawer(search: Boolean) {
+        focus.clearFocus()
+        scope.launch {
+            drawer.open()
+            searchRequested = search
+        }
+    }
+    fun closeDrawer() {
+        searchRequested = false
+        scope.launch { drawer.close() }
+    }
+    fun newChat(workspace: String? = null) {
+        focus.clearFocus()
+        if (workspace != null) preferredWorkspace = workspace
+        if (selected != null) model.openSession(null)
+    }
+
+    BackHandler(enabled = !forget && (drawer.isOpen || addConnection || settings || selected != null)) {
+        when {
+            drawer.isOpen -> closeDrawer()
+            addConnection -> if (!state.mutationBusy) {
                 model.clearError()
                 addConnection = false
             }
-        } else if (selected != null) model.openSession(null) else section = RemoteSection.Home
-    }
-    LaunchedEffect(selected) {
-        if (selected != null) section = RemoteSection.Chats
-    }
-    LaunchedEffect(state.login) {
-        if (state.login == Login.Needed) {
-            create = false
-            forget = false
-            preferredWorkspace = null
-            section = RemoteSection.Home
-            sectionState.removeState(RemoteSection.Chats)
+            settings -> settings = false
+            else -> newChat()
         }
     }
-    LaunchedEffect(state.online, selected) {
+    LaunchedEffect(drawer.currentValue, state.online) {
+        if (drawer.isOpen) model.refreshDirectory()
+    }
+    LaunchedEffect(drawer.currentValue) {
+        if (drawer.isClosed) {
+            focus.clearFocus()
+            searchRequested = false
+        }
+    }
+    LaunchedEffect(state.online, selected, drawer.currentValue) {
         if (state.online) {
             while (true) {
-                delay(if (selected == null) 10_000 else 2_500)
-                model.refresh()
+                delay(if (selected == null || drawer.isOpen) 10_000 else 2_500)
+                if (drawer.isOpen) model.refreshDirectory() else model.refresh()
             }
         }
     }
 
-    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        Box(
-            Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()
-                .windowInsetsPadding(WindowInsets.displayCutout),
-        ) {
+    GlassScene {
+        Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
             when (state.login) {
                 Login.Loading -> CircularProgressIndicator(Modifier.align(Alignment.Center))
                 Login.Needed -> ConnectionSetup(state, model)
@@ -145,86 +124,79 @@ private fun RemoteApp(state: RemoteState, model: RemoteModel) {
                         },
                         onConnected = { addConnection = false },
                     )
-                } else if (selected != null) {
-                    key(selected) {
-                        Column(Modifier.fillMaxWidth()) {
-                            SessionConversation(state, model, notice = { SyncNotice(state, model) })
-                        }
-                    }
+                } else if (settings) {
+                    RemoteSettings(
+                        state = state,
+                        onReconnect = model::retryConnection,
+                        onAdd = {
+                            model.clearError()
+                            addConnection = true
+                        },
+                        onSwitch = model::switchConnection,
+                        onForget = { forget = true },
+                        onBack = { settings = false },
+                        notice = { SyncNotice(state, model) },
+                    )
                 } else {
-                    Column(Modifier.fillMaxSize()) {
-                        Box(Modifier.weight(1f)) {
-                            when (section) {
-                                RemoteSection.Home -> RemoteHome(
+                    ModalNavigationDrawer(
+                        drawerState = drawer,
+                        scrimColor = Color.Black.copy(alpha = .26f),
+                        drawerContent = {
+                            ModalDrawerSheet(
+                                drawerShape = RoundedCornerShape(topEnd = 30.dp, bottomEnd = 30.dp),
+                                drawerContainerColor = MaterialTheme.colorScheme.surface,
+                                windowInsets = WindowInsets(0, 0, 0, 0),
+                                modifier = Modifier.widthIn(max = 400.dp).fillMaxWidth(.89f),
+                            ) {
+                                SessionDesk(
                                     state = state,
-                                    onReconnect = model::retryConnection,
-                                    onConnections = { section = RemoteSection.Settings },
-                                    onChats = { section = RemoteSection.Chats },
-                                    onOpen = model::openSession,
-                                    onCreate = {
-                                        preferredWorkspace = null
-                                        create = true
+                                    onRefresh = model::refreshDirectory,
+                                    onOpen = { id ->
+                                        if (selected != id) model.openSession(id)
+                                        closeDrawer()
                                     },
-                                    notice = { SyncNotice(state, model) },
-                                )
-                                RemoteSection.Chats -> sectionState.SaveableStateProvider(section) {
-                                    SessionDesk(
-                                        state = state,
-                                        onRefresh = model::refresh,
-                                        onOpen = model::openSession,
-                                        onCreate = { workspace ->
-                                            preferredWorkspace = workspace
-                                            create = true
-                                        },
-                                        notice = { SyncNotice(state, model) },
-                                    )
-                                }
-                                RemoteSection.Settings -> RemoteSettings(
-                                    state = state,
-                                    onReconnect = model::retryConnection,
-                                    onAdd = {
-                                        model.clearError()
-                                        addConnection = true
+                                    onCreate = { id -> newChat(id); closeDrawer() },
+                                    onSettings = {
+                                        scope.launch {
+                                            drawer.close()
+                                            settings = true
+                                        }
                                     },
-                                    onSwitch = model::switchConnection,
-                                    onForget = { forget = true },
+                                    onClose = ::closeDrawer,
+                                    searchRequested = searchRequested,
+                                    onSearchHandled = { searchRequested = false },
                                     notice = { SyncNotice(state, model) },
                                 )
                             }
-                        }
-                        NavigationBar(
-                            containerColor = MaterialTheme.colorScheme.surface,
-                            tonalElevation = 0.dp,
-                            windowInsets = WindowInsets(0, 0, 0, 0),
-                        ) {
-                            RemoteSection.entries.forEach { destination ->
-                                NavigationBarItem(
-                                    selected = section == destination,
-                                    onClick = { section = destination },
-                                    icon = { Icon(destination.icon, null) },
-                                    label = { Text(destination.label) },
-                                    colors = NavigationBarItemDefaults.colors(
-                                        indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                                        selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        selectedTextColor = MaterialTheme.colorScheme.primary,
-                                    ),
+                        },
+                    ) {
+                        if (selected != null) {
+                            screenState.SaveableStateProvider(selected) {
+                                SessionConversation(
+                                    state, model, onMenu = { openDrawer(false) }, onNew = { newChat() },
+                                    notice = { SyncNotice(state, model) },
                                 )
                             }
+                        } else {
+                            RemoteHome(
+                                state, model, preferredWorkspace,
+                                onWorkspace = { preferredWorkspace = it },
+                                draft = draft, onDraft = { draft = it },
+                                onMenu = { openDrawer(false) }, onSearch = { openDrawer(true) },
+                                onSettings = { focus.clearFocus(); settings = true },
+                            )
                         }
                     }
                 }
             }
         }
     }
-    if (create && state.login == Login.Paired) {
-        NewSessionSheet(state, model, preferredWorkspace, close = { create = false })
-    }
     if (forget && state.login == Login.Paired) {
         AlertDialog(
             onDismissRequest = { forget = false },
             icon = { Icon(Icons.Outlined.LinkOff, null, tint = MaterialTheme.colorScheme.error) },
             title = { Text("忘记「${state.activeConnectionName ?: "当前连接"}」？") },
-            text = { Text("这组电脑和手机的授权都会失效。其他已保存的连接可以继续使用。") },
+            text = { Text("此连接的主机、手机和控制电脑授权都会失效。其他已保存的连接可以继续使用。") },
             shape = MaterialTheme.shapes.extraLarge,
             containerColor = MaterialTheme.colorScheme.surface,
             dismissButton = { TextButton(onClick = { forget = false }) { Text("保留连接") } },

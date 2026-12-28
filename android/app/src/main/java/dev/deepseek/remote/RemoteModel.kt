@@ -116,6 +116,7 @@ internal class RemoteModel(context: Application) : AndroidViewModel(context) {
     private var presenceJob: Job? = null
     private var refreshJob: Job? = null
     private var refreshRequested = false
+    private var directoryRequested = false
     private var capabilityProbeUnsupported = false
     private var retry = 0
     private var sessionPageJob: Job? = null
@@ -255,6 +256,8 @@ internal class RemoteModel(context: Application) : AndroidViewModel(context) {
         sessionPageJob = null
         refreshJob?.cancel()
         refreshJob = null
+        refreshRequested = false
+        directoryRequested = false
         disconnect()
         lastLoaded.clear()
         resolvedQuestions.clear()
@@ -321,6 +324,14 @@ internal class RemoteModel(context: Application) : AndroidViewModel(context) {
         }
     }
 
+    // The history drawer also opens over a live conversation. Queue its list
+    // refresh without discarding the selection or cancelling a detail request.
+    fun refreshDirectory() {
+        if (!state.value.online) return
+        directoryRequested = true
+        refresh()
+    }
+
     fun refresh() {
         if (!state.value.online) return
         if (refreshJob?.isActive == true) {
@@ -330,10 +341,12 @@ internal class RemoteModel(context: Application) : AndroidViewModel(context) {
         val epoch = connectionEpoch
         refreshJob = scope.launch {
             val selectedId = state.value.selectedId
+            val directory = directoryRequested
+            directoryRequested = false
             try {
                 refreshWriteCapability()
                 if (epoch != connectionEpoch) return@launch
-                if (selectedId != null) {
+                if (selectedId != null && !directory) {
                     val approvalRevisionAtRead = approvalRevision
                     val session = getSession(selectedId)
                     if (epoch != connectionEpoch) return@launch

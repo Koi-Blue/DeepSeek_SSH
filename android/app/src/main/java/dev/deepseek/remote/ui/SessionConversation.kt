@@ -2,7 +2,9 @@ package dev.deepseek.remote.ui
 
 import android.content.ClipData
 import android.os.PersistableBundle
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -12,19 +14,20 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.QuestionAnswer
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
@@ -34,6 +37,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.semantics.Role
@@ -44,11 +48,18 @@ import dev.deepseek.remote.Link
 import dev.deepseek.remote.Message
 import dev.deepseek.remote.RemoteModel
 import dev.deepseek.remote.RemoteState
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun SessionConversation(state: RemoteState, model: RemoteModel, notice: @Composable () -> Unit) {
+internal fun SessionConversation(
+    state: RemoteState,
+    model: RemoteModel,
+    onMenu: () -> Unit,
+    onNew: () -> Unit,
+    notice: @Composable () -> Unit,
+) {
     val session = state.selected
     val messages = session?.messages.orEmpty()
     val workspaceName = state.workspaces.firstOrNull { it.id == session?.workspaceId }?.name
@@ -75,6 +86,7 @@ internal fun SessionConversation(state: RemoteState, model: RemoteModel, notice:
     val hasHistoryRow = session?.hasMore == true
     val lastIndex = messages.lastIndex + if (hasHistoryRow) 1 else 0
     val atEnd by remember { derivedStateOf { !list.canScrollForward } }
+    val viewportHeight by remember { derivedStateOf { list.layoutInfo.viewportSize.height } }
     val historyEnabled = state.online && hasHistoryRow && session?.cursor != null
     val loadEarlier = {
         if (historyEnabled && !state.loadingEarlier) {
@@ -101,8 +113,10 @@ internal fun SessionConversation(state: RemoteState, model: RemoteModel, notice:
             observedScroll = false
         }
     }
-    LaunchedEffect(latestMessage?.id, latestMessage?.text?.length, latestMessage?.queued) {
-        if (latestMessage == null) return@LaunchedEffect
+    // Keep the last line visible while the keyboard opens or the draft grows.
+    // Reading older messages must never be interrupted by a resize.
+    LaunchedEffect(latestMessage?.id, latestMessage?.text?.length, latestMessage?.queued, viewportHeight) {
+        if (latestMessage == null || viewportHeight == 0 || list.isScrollInProgress) return@LaunchedEffect
         if (lastMessage == null || following) scrollToLatest()
         lastMessage = latestMessage.id
     }
@@ -121,36 +135,21 @@ internal fun SessionConversation(state: RemoteState, model: RemoteModel, notice:
     }
     val sendable = state.canWrite && !state.mutationBusy && !state.needsReview && session != null
 
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        val noticeLimit = minOf(144.dp, maxHeight * .24f)
+        val taskLimit = minOf(188.dp, maxHeight * .31f)
         Column(Modifier.widthIn(max = 790.dp).fillMaxSize()) {
-            Row(
-                Modifier.fillMaxWidth().padding(end = 9.dp, top = 4.dp, bottom = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(onClick = { model.openSession(null) }) {
-                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回会话")
-                }
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text(
-                        session?.title ?: "会话", style = MaterialTheme.typography.titleMedium,
-                        maxLines = 2, overflow = TextOverflow.Ellipsis,
-                    )
-                    if (workspaceName != null) {
-                        Text(
-                            workspaceName, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    Text(
-                        connectionName, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    )
-                    SessionStatus(session?.status.orEmpty())
-                }
-                IconButton(onClick = model::refresh, enabled = state.online) { Icon(Icons.Outlined.Refresh, "同步会话") }
-            }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Column(Modifier.padding(horizontal = 16.dp)) {
+            ConversationHeader(
+                title = session?.title ?: "会话",
+                context = listOfNotNull(connectionName, workspaceName).joinToString(" · "),
+                status = session?.status.orEmpty(),
+                canRefresh = state.online && !state.busy,
+                canStart = !state.mutationBusy,
+                onMenu = onMenu,
+                onRefresh = model::refresh,
+                onNew = onNew,
+            )
+            Column(Modifier.padding(horizontal = 16.dp).heightIn(max = noticeLimit).verticalScroll(rememberScrollState())) {
                 notice()
             }
             Box(
@@ -177,8 +176,8 @@ internal fun SessionConversation(state: RemoteState, model: RemoteModel, notice:
                     LazyColumn(
                         Modifier.fillMaxSize(),
                         state = list,
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-                        verticalArrangement = Arrangement.spacedBy(13.dp),
+                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 18.dp),
+                        verticalArrangement = Arrangement.spacedBy(22.dp),
                     ) {
                         if (hasHistoryRow) {
                             item(key = "history") {
@@ -215,16 +214,15 @@ internal fun SessionConversation(state: RemoteState, model: RemoteModel, notice:
                             ConversationMessage(message, onCopy = { scope.launch { snackbars.showSnackbar("已复制回答") } })
                         }
                     }
-                    if (!atEnd && messages.isNotEmpty()) {
-                        SmallFloatingActionButton(
-                            onClick = {
-                                following = true
-                                scope.launch { scrollToLatest() }
-                            },
-                            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp),
-                            containerColor = MaterialTheme.colorScheme.surface,
-                            contentColor = MaterialTheme.colorScheme.primary,
-                        ) { Icon(Icons.Outlined.ArrowDownward, "跳到最新消息", Modifier.size(20.dp)) }
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = !atEnd && messages.isNotEmpty(),
+                        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp),
+                        enter = fadeIn(), exit = fadeOut(),
+                    ) {
+                        GlassIconButton(Icons.Outlined.ArrowDownward, "跳到最新消息", onClick = {
+                            following = true
+                            scope.launch { scrollToLatest() }
+                        })
                     }
                 }
                 if (historyEnabled || state.loadingEarlier) {
@@ -236,66 +234,81 @@ internal fun SessionConversation(state: RemoteState, model: RemoteModel, notice:
                 }
                 SnackbarHost(snackbars, Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp))
             }
-            if (approvals.isNotEmpty()) {
-                PendingReplyCard(
-                    title = "${approvals.size} 项待审批",
-                    hint = when {
-                        !state.online -> "$connectionName 已离线"
-                        nextApproval == null -> "正在同步 $connectionName 的审批状态"
-                        else -> "审批对象为 $connectionName"
-                    },
-                    approval = true,
-                    actionLabel = nextApproval?.let { "查看审批" },
-                    onClick = {
-                        model.clearApprovalNotice()
-                        approvalDialog = nextApproval?.id
-                    },
-                )
-            } else if (requiresDesktop) {
-                PendingReplyCard(
-                    title = when {
-                        session?.status == "waiting_for_approval" -> "请在电脑上审批"
-                        session?.waitingReason != null -> "请在电脑上回答"
-                        else -> "请在电脑上继续"
-                    },
-                    hint = if (session?.status == "waiting_for_approval") {
-                        state.approvalsUnavailableReason ?: "请在 $connectionName 的电脑端确认此操作。"
-                    } else session?.waitingReason ?: "请在 $connectionName 的电脑端处理。",
-                    approval = session?.status == "waiting_for_approval",
-                )
-            }
-            state.approvalNotice?.let { message ->
-                Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-                    InlineNotice(message, model::clearApprovalNotice)
+            Column(Modifier.heightIn(max = taskLimit).verticalScroll(rememberScrollState())) {
+                if (approvals.isNotEmpty()) {
+                    PendingReplyCard(
+                        title = "${approvals.size} 项待审批",
+                        hint = when {
+                            !state.online -> "$connectionName 已离线"
+                            nextApproval == null -> "正在同步 $connectionName 的审批状态"
+                            else -> "审批对象为 $connectionName"
+                        },
+                        approval = true,
+                        actionLabel = nextApproval?.let { "查看审批" },
+                        onClick = {
+                            model.clearApprovalNotice()
+                            approvalDialog = nextApproval?.id
+                        },
+                    )
+                } else if (requiresDesktop) {
+                    PendingReplyCard(
+                        title = when {
+                            session?.status == "waiting_for_approval" -> "请在电脑上审批"
+                            session?.waitingReason != null -> "请在电脑上回答"
+                            else -> "请在电脑上继续"
+                        },
+                        hint = if (session?.status == "waiting_for_approval") {
+                            state.approvalsUnavailableReason ?: "请在 $connectionName 的电脑端确认此操作。"
+                        } else session?.waitingReason ?: "请在 $connectionName 的电脑端处理。",
+                        approval = session?.status == "waiting_for_approval",
+                    )
                 }
-            }
-            if (questions.isNotEmpty()) {
-                PendingReplyCard(
-                    title = "等待你的回答",
-                    hint = when {
-                        !state.online -> "电脑重新上线后可以提交回答"
-                        state.writePausedReason != null -> "当前手机无法提交，请在电脑上回答。"
-                        else -> "有 ${questions.sumOf { it.questions.size }} 个问题待回答"
-                    },
-                    actionLabel = "查看问题",
-                    onClick = {
-                        model.clearQuestionError()
-                        questionDialog = questions.first().callId
-                    },
-                )
-            }
-            MessageComposer(
-                draft = draft,
-                onDraft = { draft = it.take(16_000) },
-                enabled = sendable,
-                isBusy = state.busy,
-                disabledLabel = when {
+                state.approvalNotice?.let { message ->
+                    Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                        InlineNotice(message, model::clearApprovalNotice)
+                    }
+                }
+                if (questions.isNotEmpty()) {
+                    PendingReplyCard(
+                        title = "等待你的回答",
+                        hint = when {
+                            !state.online -> "电脑重新上线后可以提交回答"
+                            state.writePausedReason != null -> "当前手机无法提交，请在电脑上回答。"
+                            else -> "有 ${questions.sumOf { it.questions.size }} 个问题待回答"
+                        },
+                        actionLabel = "查看问题",
+                        onClick = {
+                            model.clearQuestionError()
+                            questionDialog = questions.first().callId
+                        },
+                    )
+                }
+                val disabledReason = when {
                     state.needsReview -> "核对消息状态后可继续发送"
                     state.link == Link.Offline -> "电脑离线，重新上线后可发送"
                     !state.online -> "中继连接恢复后可发送"
-                    state.writePausedReason != null -> state.writePausedReason
-                    else -> null
-                },
+                    else -> state.writePausedReason
+                }
+                if (disabledReason != null) {
+                    Row(
+                        Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val muted = MaterialTheme.colorScheme.onSurfaceVariant
+                        Icon(Icons.Outlined.Lock, null, Modifier.size(15.dp), tint = muted)
+                        Text(disabledReason, style = MaterialTheme.typography.bodySmall, color = muted)
+                    }
+                }
+            }
+            ChatComposer(
+                value = draft,
+                onValueChange = { draft = it.take(16_000) },
+                enabled = sendable,
+                editable = sendable,
+                busy = state.busy,
+                placeholder = "发送消息",
+                modifier = Modifier.padding(horizontal = 14.dp).padding(top = 6.dp, bottom = 10.dp),
                 onSend = {
                     val sent = draft
                     following = true
@@ -316,7 +329,7 @@ internal fun SessionConversation(state: RemoteState, model: RemoteModel, notice:
     if (connectionId != null && session != null) {
         approvals.firstOrNull { it.id == approvalDialog && it.id !in state.submittedApprovalIds }?.let { approval ->
             key(approval.id) {
-                ApprovalDialog(
+                ApprovalSheet(
                     approval = approval,
                     connectionName = connectionName,
                     sessionName = session.title,
@@ -335,7 +348,75 @@ internal fun SessionConversation(state: RemoteState, model: RemoteModel, notice:
 private data class HistoryAnchor(val key: String, val scrollOffset: Int, val cursor: Long?)
 
 @Composable
-private fun ApprovalDialog(
+private fun ConversationHeader(
+    title: String,
+    context: String,
+    status: String,
+    canRefresh: Boolean,
+    canStart: Boolean,
+    onMenu: () -> Unit,
+    onRefresh: () -> Unit,
+    onNew: () -> Unit,
+) {
+    var details by remember { mutableStateOf(false) }
+    val colors = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        GlassIconButton(Icons.Outlined.Menu, "打开会话列表", onMenu)
+        Box(Modifier.weight(1f)) {
+            Column(
+                Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small)
+                    .clickable(onClickLabel = "查看会话信息") { details = true }
+                    .heightIn(min = 48.dp).padding(horizontal = 4.dp),
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        title, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    Icon(Icons.Outlined.ExpandMore, null, Modifier.size(17.dp), tint = colors.onSurfaceVariant)
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        context, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    SessionStatus(status)
+                }
+            }
+            DropdownMenu(
+                expanded = details, onDismissRequest = { details = false },
+                shape = MaterialTheme.shapes.large, containerColor = colors.surface,
+            ) {
+                Column(Modifier.widthIn(max = 280.dp).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(title, style = MaterialTheme.typography.titleMedium)
+                    Text(context, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                    SessionStatus(status)
+                }
+            }
+        }
+        GlassPanel {
+            Row {
+                IconButton(onClick = onRefresh, enabled = canRefresh) {
+                    Icon(Icons.Outlined.Refresh, "同步会话", Modifier.size(21.dp))
+                }
+                IconButton(onClick = onNew, enabled = canStart) {
+                    Icon(Icons.Outlined.EditNote, "新对话", Modifier.size(25.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ApprovalSheet(
     approval: ApprovalRequest,
     connectionName: String,
     sessionName: String,
@@ -344,49 +425,52 @@ private fun ApprovalDialog(
     onResolve: (String) -> Unit,
 ) {
     var decision by remember(approval) { mutableStateOf<String?>(null) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        icon = { Icon(Icons.Outlined.VerifiedUser, null) },
-        title = {
-            Text(when (approval.kind) {
-                "tool" -> "工具审批"
-                "plan" -> "计划审批"
-                "permission" -> "权限审批"
-                else -> "会话审批"
-            })
+    val colors = MaterialTheme.colorScheme
+    DecisionSheet(
+        title = when (approval.kind) {
+            "tool" -> "工具审批"
+            "plan" -> "计划审批"
+            "permission" -> "权限审批"
+            else -> "会话审批"
         },
-        text = {
-            Column(
-                Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+        submitLabel = "提交决定",
+        canSubmit = enabled && decision != null,
+        onDismiss = onDismiss,
+        onSubmit = { decision?.let(onResolve) },
+    ) {
+        Text("$connectionName · $sessionName", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+        Text(approval.title, style = MaterialTheme.typography.titleMedium)
+        approval.detail?.let { detail ->
+            Surface(
+                color = colors.surfaceContainer, shape = MaterialTheme.shapes.medium,
+                modifier = Modifier.fillMaxWidth(),
             ) {
-                Text("$connectionName · $sessionName", style = MaterialTheme.typography.labelMedium)
-                Text(approval.title, style = MaterialTheme.typography.titleSmall)
-                approval.detail?.let { detail -> SelectionContainer { Text(detail) } }
-                Column(Modifier.selectableGroup()) {
-                    approval.choices.forEach { choice ->
-                        Row(
-                            Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(
-                                selected = decision == choice.id,
-                                enabled = enabled,
-                                role = Role.RadioButton,
-                                onClick = { decision = choice.id },
-                            ),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            RadioButton(selected = decision == choice.id, enabled = enabled, onClick = null)
-                            Text(choice.label, style = MaterialTheme.typography.bodyMedium)
-                        }
+                SelectionContainer(Modifier.padding(14.dp)) { Text(detail, style = MaterialTheme.typography.bodyMedium) }
+            }
+        }
+        Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            approval.choices.forEach { choice ->
+                val selected = decision == choice.id
+                val shape = MaterialTheme.shapes.medium
+                Surface(
+                    modifier = Modifier.fillMaxWidth().clip(shape).selectable(
+                        selected = selected, enabled = enabled, role = Role.RadioButton, onClick = { decision = choice.id },
+                    ),
+                    shape = shape,
+                    color = if (selected) colors.surfaceContainerHigh else colors.surfaceContainerLow,
+                ) {
+                    Row(
+                        Modifier.heightIn(min = 52.dp).padding(horizontal = 15.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        RadioButton(selected = selected, enabled = enabled, onClick = null)
+                        Text(choice.label, style = MaterialTheme.typography.bodyLarge)
                     }
                 }
             }
-        },
-        confirmButton = {
-            Button(onClick = { decision?.let(onResolve) }, enabled = enabled && decision != null) { Text("提交决定") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
-    )
+        }
+    }
 }
 
 @Composable
@@ -398,30 +482,27 @@ private fun PendingReplyCard(
     onClick: () -> Unit = {},
 ) {
     val colors = MaterialTheme.colorScheme
-    Surface(
-        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 6.dp),
-        shape = MaterialTheme.shapes.medium,
-        color = if (actionLabel == null) colors.tertiaryContainer else colors.secondaryContainer,
-        contentColor = if (actionLabel == null) colors.onTertiaryContainer else colors.onSecondaryContainer,
+    GlassPanel(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
+        shape = MaterialTheme.shapes.large,
     ) {
         Row(
-            Modifier.padding(start = 12.dp, end = if (actionLabel == null) 12.dp else 4.dp, top = 8.dp, bottom = 8.dp),
+            Modifier.fillMaxWidth().padding(start = 16.dp, end = if (actionLabel == null) 16.dp else 10.dp, top = 10.dp, bottom = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
                 if (approval) Icons.Outlined.VerifiedUser else Icons.Outlined.QuestionAnswer,
-                null, Modifier.size(21.dp),
+                null, Modifier.size(21.dp), tint = if (approval) colors.tertiary else colors.onSurface,
             )
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(title, style = MaterialTheme.typography.titleSmall)
-                Text(hint, style = MaterialTheme.typography.bodySmall)
+                Text(hint, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             }
             if (actionLabel != null) {
-                TextButton(
-                    onClick = onClick,
-                    colors = ButtonDefaults.textButtonColors(contentColor = colors.onSecondaryContainer),
-                ) { Text(actionLabel) }
+                Button(onClick = onClick, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)) {
+                    Text(actionLabel, style = MaterialTheme.typography.labelMedium)
+                }
             }
         }
     }
@@ -430,125 +511,75 @@ private fun PendingReplyCard(
 @Composable
 private fun ConversationMessage(message: Message, onCopy: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val outgoing = message.role in setOf("user", "human")
-    val clipboard = LocalClipboard.current
-    val scope = rememberCoroutineScope()
-    val ownShape = RoundedCornerShape(topStart = 18.dp, topEnd = 5.dp, bottomEnd = 18.dp, bottomStart = 18.dp)
-    val answerShape = RoundedCornerShape(topStart = 5.dp, topEnd = 18.dp, bottomEnd = 18.dp, bottomStart = 18.dp)
-    if (outgoing) {
-        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            Text(
-                if (message.queued) "你 · 已排队" else "你",
-                style = MaterialTheme.typography.labelMedium,
-                color = colors.onSurfaceVariant,
-                modifier = Modifier.padding(end = 2.dp),
-            )
-            Surface(
-                color = colors.primaryContainer, contentColor = colors.onPrimaryContainer,
-                shape = ownShape, modifier = Modifier.fillMaxWidth(0.86f),
+    if (message.role == "user" || message.role == "human") {
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+            Column(
+                Modifier.fillMaxWidth(0.86f),
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                SelectionContainer(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
-                    Text(message.text, style = MaterialTheme.typography.bodyLarge)
+                Surface(
+                    color = colors.surfaceContainer, contentColor = colors.onSurface,
+                    shape = RoundedCornerShape(23.dp),
+                ) {
+                    SelectionContainer(Modifier.padding(horizontal = 17.dp, vertical = 10.dp)) {
+                        Text(message.text, style = MaterialTheme.typography.bodyLarge)
+                    }
+                }
+                if (message.queued) {
+                    Text("已排队", Modifier.padding(end = 6.dp), color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
                 }
             }
         }
     } else {
-        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                BrandMark(Modifier.size(27.dp))
-                Text(if (message.role == "tool") "工具" else "助手", style = MaterialTheme.typography.labelMedium)
+        Column(Modifier.fillMaxWidth()) {
+            if (message.role == "tool") {
+                Text("工具", Modifier.padding(bottom = 6.dp), style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
             }
-            Surface(
-                color = colors.surface, shape = answerShape,
-                border = BorderStroke(1.dp, colors.outlineVariant),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(Modifier.padding(start = 14.dp, end = 14.dp, top = 13.dp, bottom = 2.dp)) {
-                    SelectionContainer { MarkdownAnswer(message.text) }
-                    TextButton(
-                        modifier = Modifier.align(Alignment.End),
-                        onClick = {
-                            scope.launch {
-                                val clip = ClipData.newPlainText("助手回答", message.text)
-                                clip.description.extras = PersistableBundle().apply {
-                                    putBoolean("android.content.extra.IS_SENSITIVE", true)
-                                }
-                                clipboard.setClipEntry(ClipEntry(clip))
-                                onCopy()
-                            }
-                        },
-                        contentPadding = PaddingValues(horizontal = 6.dp),
-                    ) {
-                        Icon(Icons.Outlined.ContentCopy, null, Modifier.size(15.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("复制", style = MaterialTheme.typography.labelMedium)
-                    }
-                }
-            }
+            SelectionContainer { MarkdownAnswer(message.text) }
+            CopyTextButton(
+                text = message.text, label = "复制回答", onCopied = onCopy,
+                modifier = Modifier.offset(x = (-12).dp),
+            )
         }
     }
 }
 
 @Composable
-private fun MessageComposer(
-    draft: String,
-    onDraft: (String) -> Unit,
-    enabled: Boolean,
-    isBusy: Boolean,
-    disabledLabel: String?,
-    onSend: () -> Unit,
+internal fun CopyTextButton(
+    text: String,
+    label: String,
+    modifier: Modifier = Modifier,
+    onCopied: () -> Unit = {},
 ) {
-    val colors = MaterialTheme.colorScheme
-    Surface(color = colors.background) {
-        Column(
-            Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 9.dp, top = 7.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            if (disabledLabel != null) {
-                Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Outlined.Lock, null, Modifier.size(15.dp), tint = colors.onSurfaceVariant)
-                    Text(disabledLabel, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                }
-            }
-            Surface(
-                shape = MaterialTheme.shapes.medium, color = colors.surface,
-                border = BorderStroke(1.dp, colors.outlineVariant),
-            ) {
-                Row(
-                    Modifier.fillMaxWidth().padding(end = 6.dp, top = 2.dp, bottom = 2.dp),
-                    verticalAlignment = Alignment.Bottom,
-                ) {
-                    TextField(
-                        value = draft, onValueChange = onDraft,
-                        modifier = Modifier.weight(1f), minLines = 1, maxLines = 5,
-                        enabled = enabled, placeholder = { Text("输入消息…") },
-                        keyboardOptions = KeyboardOptions.Default,
-                        colors = TextFieldDefaults.colors(
-                            focusedContainerColor = colors.surface,
-                            unfocusedContainerColor = colors.surface,
-                            disabledContainerColor = colors.surface,
-                            focusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
-                            unfocusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
-                            disabledIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
-                        ),
-                    )
-                    FilledIconButton(
-                        onClick = onSend,
-                        enabled = enabled && draft.isNotBlank(),
-                        modifier = Modifier.padding(bottom = 4.dp).size(46.dp),
-                        shape = MaterialTheme.shapes.small,
-                    ) {
-                        if (isBusy) {
-                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                        } else {
-                            Icon(Icons.AutoMirrored.Outlined.Send, "发送消息", Modifier.size(21.dp))
-                        }
-                    }
-                }
-            }
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
+    var copied by remember(text) { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1_600)
+            copied = false
         }
+    }
+    IconButton(
+        modifier = modifier,
+        onClick = {
+            scope.launch {
+                val clip = ClipData.newPlainText(label, text)
+                clip.description.extras = PersistableBundle().apply {
+                    putBoolean("android.content.extra.IS_SENSITIVE", true)
+                }
+                clipboard.setClipEntry(ClipEntry(clip))
+                copied = true
+                onCopied()
+            }
+        },
+    ) {
+        Icon(
+            if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+            if (copied) "已复制" else label,
+            Modifier.size(18.dp),
+            tint = if (copied) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }

@@ -1,6 +1,6 @@
 param(
-    [string]$Relay = 'https://150.158.155.182',
-    [string]$OutputFile = (Join-Path $PSScriptRoot 'DSH-Remote-1.4.2.apk'),
+    [string]$Relay = '',
+    [string]$OutputFile = (Join-Path $PSScriptRoot 'DSH-Remote-1.6.0.apk'),
     [switch]$Offline
 )
 

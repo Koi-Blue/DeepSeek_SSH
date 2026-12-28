@@ -1,6 +1,10 @@
 #!/bin/bash
 set -euo pipefail
 
+public_host=${DSH_RELAY_PUBLIC_HOST:?Set DSH_RELAY_PUBLIC_HOST to a DNS name or IPv4 address}
+label='[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?'
+[[ ${#public_host} -le 253 && $public_host =~ ^$label(\.$label)*$ ]] || { echo 'Invalid DSH_RELAY_PUBLIC_HOST.' >&2; exit 2; }
+
 edge_dir=/opt/dsh-relay
 container=dsh-relay-edge
 image=caddy:2.11.7-alpine
@@ -18,14 +22,14 @@ if ! docker container inspect "$container" >/dev/null 2>&1; then
 fi
 
 install -d -m 0755 "$edge_dir"
-cat > "$candidate" <<'CADDY'
+cat > "$candidate" <<CADDY
 {
     admin off
     auto_https disable_redirects
-    default_sni 150.158.155.182
+    default_sni $public_host
 }
 
-https://150.158.155.182 {
+https://$public_host {
     tls {
         issuer acme {
             dir https://acme-v02.api.letsencrypt.org/directory
@@ -37,7 +41,7 @@ https://150.158.155.182 {
     @legacy_invite path_regexp "^/invite/[A-Za-z0-9_-]{20}/[A-Za-z0-9_-]{43}$"
     redir @legacy_invite /dsh-relay{uri} 307
 
-    @relay path /healthz /v1/pair /v1/unpair /v1/socket /v2/login /v2/forget /v2/socket /dsh-relay/admin /dsh-relay/admin/* /dsh-relay/invite/*
+    @relay path /healthz /v1/pair /v1/unpair /v1/socket /v2/login /v2/logout /v2/forget /v2/socket /v2/pc/* /v2/phone/* /dsh-relay/admin /dsh-relay/admin/* /dsh-relay/invite/*
     handle @relay {
         reverse_proxy 127.0.0.1:8787
     }
@@ -51,11 +55,17 @@ chmod 0644 "$candidate"
 docker run --rm --network none --mount "type=bind,src=$candidate,dst=/etc/caddy/Caddyfile,readonly" \
     "$image" caddy adapt --config /etc/caddy/Caddyfile >/dev/null
 
-check_routes() {
-    local origin=https://150.158.155.182
-    local tls=(--connect-to 150.158.155.182:443:127.0.0.1:443 --max-time 4)
-    local club
+origin="https://$public_host"
+tls=(--connect-to "$public_host:443:127.0.0.1:443" --max-time 4)
+check_relay() {
     curl -fsS "${tls[@]}" --output /dev/null "$origin/healthz" &&
+        [[ $(curl -sS "${tls[@]}" -X POST --output /dev/null --write-out '%{http_code}' "$origin/v2/logout") == 401 ]] &&
+        [[ $(curl -sS "${tls[@]}" -X POST --output /dev/null --write-out '%{http_code}' "$origin/v2/pc/refresh") == 401 ]]
+}
+
+check_routes() {
+    local club
+    check_relay &&
         curl -fsS "${tls[@]}" --output /dev/null "$origin/dsh-relay/admin/login" &&
         club=$(curl -fsSL "${tls[@]}" --max-redirs 3 "$origin/") &&
         [[ "$club" == *'/static/style.css'* && "$club" == *'/captcha.png'* ]]
@@ -87,3 +97,9 @@ elif ! cmp -s "$candidate" "$edge_dir/Caddyfile"; then
 fi
 
 docker ps --filter "name=^/${container}$" --format '{{.Names}} {{.Status}}'
+for attempt in {1..15}; do
+    if check_relay; then exit 0; fi
+    sleep 2
+done
+echo 'HTTPS relay routes are not ready. Check certificate issuance and the installed relay version.' >&2
+exit 1

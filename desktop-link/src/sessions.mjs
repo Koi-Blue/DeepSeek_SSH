@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { OperationError } from './operation-error.mjs';
 
 export { OperationError } from './operation-error.mjs';
@@ -94,6 +95,18 @@ function displayHistory(page, queue) {
   };
 }
 
+// DSH can claim a queued turn before it appends the user message. Never
+// render the raw inbox log: it can also contain canceled or internal input.
+function awaitingTurnInput(records) {
+  for (let i = records.length - 1; i >= 0; i--) {
+    const { type, data } = records[i].event;
+    if (type === 'step/start' || type === 'turn/end' || type === 'user/message') return false;
+    if (type === 'agent/inbox/spliced' && data?.target === 'next-turn'
+        && data.removedCount > 0 && data.outcome === undefined) return true;
+  }
+  return false;
+}
+
 function visibleQueue(queue, values) {
   const inbox = [...(values?.inbox?.['next-turn'] ?? []), ...(values?.inbox?.['next-step'] ?? [])];
   const replies = new Set(inbox.filter(item => item?.source?.kind === 'user-question-reply').map(item => item.id));
@@ -101,7 +114,7 @@ function visibleQueue(queue, values) {
 }
 
 function stableRequest(requestId, kind) {
-  // The authenticated request ID is minted on the phone. Relay routing fields
+  // The authenticated request ID is minted by the client. Relay routing fields
   // are unnecessary, so rewriting the routing envelope cannot replay a write.
   return createHash('sha256').update(JSON.stringify([requestId, kind])).digest('hex');
 }
@@ -118,13 +131,17 @@ const SESSION_ERRORS = new Set([
   'session/model-unavailable', 'session/provider-credentials-unavailable', 'session/provider-models-unavailable',
   'session/conflict', 'session/disposed', 'session/steer-unavailable', 'workspace/not-found',
 ]);
+// DSH 0.4 resolves the agent preset before admitting a new session.
+const PRESET_REJECTIONS = new Set([
+  'agent-preset/no-default', 'agent-preset/not-found', 'agent-preset/invalid', 'agent-preset/conflict',
+]);
 const QUESTION_UNAVAILABLE = {
   available: false,
-  reason: '当前 DSH 无法在手机上回答提问，请在电脑端回答。',
+  reason: '当前 DSH 无法远程回答提问，请在主机上回答。',
 };
 const APPROVAL_UNAVAILABLE = {
   available: false,
-  reason: '当前 DSH 无法在手机上审批，请在电脑上处理。',
+  reason: '当前 DSH 无法远程审批，请在主机上处理。',
 };
 
 function methodMissing(service, method) {
@@ -269,6 +286,9 @@ export function createSessionOperations(ctx, questions) {
       return result;
     } catch (error) {
       if (SESSION_ERRORS.has(error?.code)) throw error;
+      if (method === 'create' && PRESET_REJECTIONS.has(error?.code)) {
+        throw new OperationError('desktop_preset_unavailable', '无法新建会话，请在主机 DSH 中检查默认智能体预设。');
+      }
       host.writeFault = 'DSH 未确认' + SESSION_METHODS[method] + '的结果。请在电脑核对会话，再重新加载 DSH。';
       throw new OperationError('unknown_mutation', host.writeFault + ' 已暂停远程写入。');
     }
@@ -337,11 +357,19 @@ export function createSessionOperations(ctx, questions) {
         const known = await requireSession(host, sessionId, signal);
         const pageRequest = { address: { kind: 'session', sessionId }, maxMessages: 48 };
         if (Number.isSafeInteger(args.beforeSeq) && args.beforeSeq >= 0) pageRequest.beforeSeq = args.beforeSeq;
-        const [page, state, projection] = await Promise.all([
+        const snapshot = () => Promise.all([
           sessionEvents(host, pageRequest, signal),
           sessionState(host, sessionId, signal),
           questions && pageRequest.beforeSeq === undefined ? optionalProjection(host, sessionId, signal) : null,
         ]);
+        let [page, state, projection] = await snapshot();
+        // Only retry reads at the live edge, within the original request deadline.
+        for (const ms of [60, 140, 300]) {
+          if (pageRequest.beforeSeq !== undefined || !state.running || !awaitingTurnInput(page.records)) break;
+          await delay(ms, undefined, { signal });
+          await requireSession(host, sessionId, signal);
+          [page, state, projection] = await snapshot();
+        }
         const { messages, beforeSeq } = displayHistory(page, pageRequest.beforeSeq === undefined
           ? visibleQueue(state.queue, projection?.values)
           : []);

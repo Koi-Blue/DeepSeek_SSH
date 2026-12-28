@@ -112,6 +112,61 @@ const replySession = request('sessions.reply', { sessionId: 'session-one', promp
 const createSession = request('sessions.create', { workspaceId: 'workspace-one' });
 const hasCode = code => error => error?.code === code;
 
+test('a DSH turn claimed before step start is read again without resending or exposing the inbox log', async () => {
+  const { ctx, controller, state, writes } = capableHost();
+  state.running = true;
+  state.queue = [{ id: 'second', placement: 'queued', content: 'second message' }];
+  const records = [
+    { event: { type: 'turn/start', seq: 1 } },
+    { event: { type: 'agent/inbox/spliced', seq: 2, data: { target: 'next-turn', removedCount: 1, inserted: [] } } },
+    { event: { type: 'agent/inbox/spliced', seq: 3, data: { target: 'next-turn', inserted: [{ content: 'internal' }] } } },
+  ];
+  let reads = 0;
+  controller.events = async () => {
+    if (++reads === 1) return { records };
+    return { records: [...records,
+      { event: { type: 'step/start', seq: 4 } },
+      { event: { type: 'user/message', seq: 5, data: { source: { kind: 'user' }, content: 'first message' } } },
+    ] };
+  };
+  const result = await createSessionOperations(ctx).call(getSession);
+  assert.deepEqual(result.messages.map(m => m.text), ['first message', 'second message']);
+  assert.equal(reads, 2);
+  assert.deepEqual(writes, []);
+});
+
+test('canceled inbox edits and older pages are never retried as incoming messages', async () => {
+  const { ctx, controller, state } = capableHost();
+  state.running = true;
+  let reads = 0;
+  controller.events = async ({ beforeSeq }) => {
+    reads++;
+    const data = { target: 'next-turn', removedCount: 1, inserted: [] };
+    if (beforeSeq === undefined) data.outcome = 'canceled';
+    return { records: [{ event: { type: 'agent/inbox/spliced', seq: 2, data } }] };
+  };
+  const operations = createSessionOperations(ctx);
+  assert.deepEqual((await operations.call(getSession)).messages, []);
+  assert.deepEqual((await operations.call(request('sessions.get', { sessionId: 'session-one', beforeSeq: 3 }))).messages, []);
+  assert.equal(reads, 2);
+});
+
+test('a slow DSH turn stops refreshing after three extra reads and leaves writes available', async () => {
+  const { ctx, controller, state, writes } = capableHost();
+  state.running = true;
+  let reads = 0;
+  controller.events = async () => {
+    reads++;
+    const data = { target: 'next-turn', removedCount: 1, inserted: [] };
+    return { records: [{ event: { type: 'agent/inbox/spliced', seq: 2, data } }] };
+  };
+  const operations = createSessionOperations(ctx);
+  assert.equal((await operations.call(getSession)).status, 'running');
+  assert.equal(reads, 4);
+  assert.equal(operations.capabilities().write, true);
+  assert.deepEqual(writes, []);
+});
+
 test('side chats, subagents and archived sessions cannot be listed or targeted by ID', async () => {
   const { ctx, controller, registry, writes } = capableHost();
   registry.archivedSessionIds = ['archived'];
@@ -228,6 +283,31 @@ test('ambiguous mutations pause subsequent writes until service replacement', as
   assert.equal(operations.capabilities().write, true);
   await operations.call(replySession);
   assert.equal(writes.length, 1);
+});
+
+test('a rejected DSH agent preset does not block replies in existing sessions', async () => {
+  const { ctx, controller, writes } = capableHost();
+  const operations = createSessionOperations(ctx);
+  const create = request('sessions.create', { workspaceId: 'workspace-one', prompt: 'first' });
+  for (const code of ['agent-preset/no-default', 'agent-preset/not-found', 'agent-preset/invalid', 'agent-preset/conflict']) {
+    controller.create = async () => { throw Object.assign(new Error('private diagnostics'), { code }); };
+    await assert.rejects(operations.call(create), hasCode('desktop_preset_unavailable'));
+    assert.equal(operations.capabilities().write, true);
+  }
+  assert.deepEqual(writes, []);
+  assert.deepEqual(await operations.call(replySession), { id: 'session-one' });
+  assert.equal(writes.length, 1);
+});
+
+test('an unrecognized create failure still pauses writing and never sends the first prompt', async () => {
+  const { ctx, controller, writes } = capableHost();
+  controller.create = async () => { throw Object.assign(new Error(), { code: 'agent-preset/unknown' }); };
+  const operations = createSessionOperations(ctx);
+  await assert.rejects(operations.call(request('sessions.create', {
+    workspaceId: 'workspace-one', prompt: 'first',
+  })), hasCode('unknown_mutation'));
+  await assert.rejects(operations.call(replySession), hasCode('desktop_write_paused'));
+  assert.deepEqual(writes, []);
 });
 
 test('known busy and migration errors do not globally disable session writes', async () => {

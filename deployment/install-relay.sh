@@ -1,6 +1,10 @@
 #!/bin/bash
 set -euo pipefail
 
+public_host=${DSH_RELAY_PUBLIC_HOST:?Set DSH_RELAY_PUBLIC_HOST to a DNS name or IPv4 address}
+label='[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?'
+[[ ${#public_host} -le 253 && $public_host =~ ^$label(\.$label)*$ ]] || { echo 'Invalid DSH_RELAY_PUBLIC_HOST.' >&2; exit 2; }
+
 relay_dir=/opt/dsh-relay
 state_dir=/var/lib/dsh-relay
 state_path=$state_dir/state.json
@@ -16,17 +20,27 @@ if [[ ${1:-} == --enable-invites ]]; then
             echo 'The saved Windows admin password differs from the configured server password.' >&2
             exit 1
         fi
+        if ! grep -Fxq "DSH_RELAY_WEB_ORIGIN=https://$public_host" "$invite_env"; then
+            invite_temp=$(mktemp /etc/dsh-relay/.invite.env.XXXXXX)
+            trap 'rm -f "$invite_temp"' EXIT
+            sed '/^DSH_RELAY_WEB_ORIGIN=/d' "$invite_env" > "$invite_temp"
+            printf '\nDSH_RELAY_WEB_ORIGIN=https://%s\n' "$public_host" >> "$invite_temp"
+            mv -f "$invite_temp" "$invite_env"
+        fi
     else
         invite_temp=$(mktemp /etc/dsh-relay/.invite.env.XXXXXX)
         trap 'rm -f "$invite_temp"' EXIT
         web_key=$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')
         {
-            printf '%s\n' 'DSH_RELAY_WEB_ORIGIN=https://150.158.155.182'
+            printf 'DSH_RELAY_WEB_ORIGIN=https://%s\n' "$public_host"
             printf 'DSH_RELAY_ADMIN_PASSWORD_SHA256=%s\n' "$admin_digest"
             printf 'DSH_RELAY_WEB_KEY=%s\n' "$web_key"
         } > "$invite_temp"
         mv -f "$invite_temp" "$invite_env"
     fi
+elif [[ -f "$invite_env" ]] && ! grep -Fxq "DSH_RELAY_WEB_ORIGIN=https://$public_host" "$invite_env"; then
+    echo 'Public host differs from the invite origin. Use --enable-invites to confirm the change.' >&2
+    exit 1
 fi
 
 state_digest=
@@ -84,6 +98,8 @@ if systemctl restart dsh-relay.service; then
     for attempt in {1..10}; do
         if curl -fsS --max-time 2 http://127.0.0.1:8787/healthz &&
             [ "$(curl -sS --max-time 2 --output /dev/null --write-out '%{http_code}' -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:8787/v2/login)" = 400 ] &&
+            [ "$(curl -sS --max-time 2 --output /dev/null --write-out '%{http_code}' -X POST http://127.0.0.1:8787/v2/logout)" = 401 ] &&
+            [ "$(curl -sS --max-time 2 --output /dev/null --write-out '%{http_code}' -X POST http://127.0.0.1:8787/v2/pc/refresh)" = 401 ] &&
             { [[ ! -f "$invite_env" ]] || curl -fsS --max-time 2 --output /dev/null http://127.0.0.1:8787/dsh-relay/admin/login; }; then
             echo 'Shared ID login endpoint is ready.'
             if [[ -n "$state_digest" ]] && [[ "$(sha256sum "$state_path" | cut -d' ' -f1)" == "$state_digest" ]]; then

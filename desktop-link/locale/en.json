@@ -1,7 +1,7 @@
 {
   "meta": {
-    "title": "Phone handoff",
-    "description": "View and continue this computer’s DSH sessions on Android.",
+    "title": "Remote handoff",
+    "description": "Share DSH sessions with Android or another computer, or continue sessions on a remote host.",
     "detail": "DETAIL.md"
   }
 }

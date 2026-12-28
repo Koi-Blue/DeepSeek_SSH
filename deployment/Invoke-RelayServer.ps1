@@ -9,8 +9,25 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+function Get-RelayHostName([string]$name) {
+    $value = [Environment]::GetEnvironmentVariable($name)
+    $label = '[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?'
+    if (-not $value -or $value.Length -gt 253 -or $value -cnotmatch "\A$label(?:\.$label)*\z") {
+        throw "Set $name to a bare DNS name or IPv4 address without a scheme, port or path."
+    }
+    if ($value -match '^[0-9.]+$') {
+        $address = $null
+        if (-not [Net.IPAddress]::TryParse($value, [ref]$address) -or $address.ToString() -cne $value) {
+            throw "Invalid IPv4 address in $name."
+        }
+    }
+    return $value.ToLowerInvariant()
+}
+
+$sshHostName = Get-RelayHostName 'DSH_RELAY_SSH_HOST'
+$publicHostName = Get-RelayHostName 'DSH_RELAY_PUBLIC_HOST'
 $settings = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'DeepSeek_SSH'
-$credential = Import-Clixml -LiteralPath (Join-Path $settings 'deploy-150.158.155.182.credential.xml')
+$credential = Import-Clixml -LiteralPath (Join-Path $settings "deploy-$sshHostName.credential.xml")
 if ($credential.UserName -ne 'root') {
     throw 'The locally stored deployment account is unexpected.'
 }
@@ -22,7 +39,7 @@ if ($DesktopId) { $arguments += @('--desktop-id', $DesktopId) }
 if ($EnableInvites) {
     if ($Mode -ne 'deploy') { throw '-EnableInvites requires -Mode deploy.' }
     $arguments += '--enable-invites'
-    $adminCredentialPath = Join-Path $settings 'relay-admin-150.158.155.182.credential.xml'
+    $adminCredentialPath = Join-Path $settings "relay-admin-$sshHostName.credential.xml"
     if (-not (Test-Path -LiteralPath $adminCredentialPath)) {
         $random = [Security.Cryptography.RandomNumberGenerator]::Create()
         $secretBytes = [byte[]]::new(32)
@@ -63,6 +80,8 @@ if ($null -ne $start.PSObject.Properties['ArgumentList']) {
     $start.Arguments = ($arguments | ForEach-Object { '"' + $_ + '"' }) -join ' '
 }
 $start.EnvironmentVariables['PYTHONIOENCODING'] = 'utf-8'
+$start.EnvironmentVariables['DSH_RELAY_SSH_HOST'] = $sshHostName
+$start.EnvironmentVariables['DSH_RELAY_PUBLIC_HOST'] = $publicHostName
 $process = [Diagnostics.Process]::Start($start)
 try {
     $passwordBytes = [Text.Encoding]::UTF8.GetBytes($credential.GetNetworkCredential().Password + "`n")

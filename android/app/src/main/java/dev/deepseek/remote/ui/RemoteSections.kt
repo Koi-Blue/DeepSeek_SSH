@@ -1,12 +1,13 @@
 package dev.deepseek.remote.ui
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowForward
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.Refresh
@@ -14,88 +15,13 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import dev.deepseek.remote.BuildConfig
+import dev.deepseek.remote.ConnectionOption
 import dev.deepseek.remote.Link
 import dev.deepseek.remote.RemoteState
-
-@Composable
-internal fun RemoteHome(
-    state: RemoteState,
-    onReconnect: () -> Unit,
-    onConnections: () -> Unit,
-    onChats: () -> Unit,
-    onOpen: (String) -> Unit,
-    onCreate: () -> Unit,
-    notice: @Composable () -> Unit,
-) {
-    val colors = MaterialTheme.colorScheme
-    val (title, hint, tone) = connectionState(state)
-    val canCreate = state.canWrite && !state.mutationBusy && !state.needsReview && state.workspaces.isNotEmpty()
-    val workspaces = state.workspaces.associate { it.id to it.name }
-
-    SectionColumn {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            BrandMark(Modifier.size(34.dp))
-            Text("DSH 远程接力", style = MaterialTheme.typography.titleLarge)
-        }
-        notice()
-        SectionCard {
-            Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(13.dp)) {
-                Icon(Icons.Outlined.Computer, null, tint = colors.primary, modifier = Modifier.size(25.dp))
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Text(state.activeConnectionName ?: "电脑", style = MaterialTheme.typography.titleMedium)
-                    StatusLabel(title, tone)
-                    Text(hint, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                }
-                if (state.link == Link.Unreachable || state.link == Link.CertificateError) {
-                    IconButton(onClick = onReconnect) {
-                        Icon(Icons.Outlined.Refresh, "重新连接")
-                    }
-                }
-            }
-            TextButton(onClick = onConnections, enabled = !state.mutationBusy) { Text("管理连接") }
-        }
-        Button(
-            onClick = onCreate,
-            enabled = canCreate,
-            shape = MaterialTheme.shapes.small,
-            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-        ) {
-            Icon(Icons.Outlined.Add, null, Modifier.size(20.dp))
-            Spacer(Modifier.width(7.dp))
-            Text("新建会话")
-        }
-        if (state.online) state.writePausedReason?.let {
-            Text(it, style = MaterialTheme.typography.bodySmall, color = colors.tertiary)
-        }
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("最近会话", style = MaterialTheme.typography.titleLarge)
-            TextButton(onClick = onChats) {
-                Text("全部会话")
-                Spacer(Modifier.width(4.dp))
-                Icon(Icons.AutoMirrored.Outlined.ArrowForward, null, Modifier.size(16.dp))
-            }
-        }
-        if (state.sessions.isEmpty()) {
-            val label = when {
-                !state.online -> "电脑上线后会同步会话。"
-                !state.listLoaded -> "正在同步会话…"
-                state.workspaces.isEmpty() -> "请先在当前连接的电脑上添加工作区。"
-                else -> "还没有会话。"
-            }
-            Text(label, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
-        } else {
-            state.sessions.take(4).forEach { session ->
-                SessionRow(session, workspaces[session.workspaceId]) { onOpen(session.id) }
-            }
-        }
-    }
-}
 
 @Composable
 internal fun RemoteSettings(
@@ -104,85 +30,126 @@ internal fun RemoteSettings(
     onAdd: () -> Unit,
     onSwitch: (String) -> Unit,
     onForget: () -> Unit,
+    onBack: () -> Unit,
     notice: @Composable () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    val type = MaterialTheme.typography
     val (title, hint, tone) = connectionState(state)
-    SectionColumn {
-        Text("设置", style = MaterialTheme.typography.headlineSmall)
-        notice()
-        SectionCard {
-            Text("已保存的连接", style = MaterialTheme.typography.titleMedium)
-            state.connections.forEach { connection ->
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text(connection.name, style = MaterialTheme.typography.bodyLarge)
-                        Text(connection.relayAddress, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                    }
-                    if (connection.id == state.activeConnectionId) {
-                        Text("使用中", style = MaterialTheme.typography.labelMedium, color = colors.primary)
-                    } else {
-                        TextButton(onClick = { onSwitch(connection.id) }, enabled = !state.mutationBusy) { Text("切换") }
+    val enabled = !state.mutationBusy
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        Column(Modifier.widthIn(max = 620.dp).fillMaxSize()) {
+            Box(
+                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                GlassIconButton(
+                    Icons.AutoMirrored.Outlined.ArrowBack, "返回", onBack,
+                    modifier = Modifier.align(Alignment.CenterStart),
+                )
+                Text("设置", style = type.titleMedium, modifier = Modifier.padding(horizontal = 50.dp))
+            }
+            Column(
+                Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())
+                    .padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 32.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                notice()
+                GlassMark(Modifier.size(60.dp))
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    state.activeConnectionName ?: "当前连接",
+                    style = type.headlineSmall,
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(Modifier.height(8.dp))
+                StatusLabel(title, tone)
+                Spacer(Modifier.height(5.dp))
+                Text(hint, style = type.bodySmall, color = colors.onSurfaceVariant, textAlign = TextAlign.Center)
+                if (state.online) state.writePausedReason?.let {
+                    Spacer(Modifier.height(6.dp))
+                    Text(it, style = type.bodySmall, color = colors.tertiary, textAlign = TextAlign.Center)
+                }
+                if (state.link == Link.Unreachable || state.link == Link.CertificateError) {
+                    TextButton(onClick = onReconnect, enabled = enabled) {
+                        Icon(Icons.Outlined.Refresh, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("重新连接")
                     }
                 }
-            }
-            OutlinedButton(onClick = onAdd, enabled = !state.mutationBusy, shape = MaterialTheme.shapes.small) {
-                Icon(Icons.Outlined.Add, null, Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("添加连接")
+                Spacer(Modifier.height(26.dp))
+                Text(
+                    "已保存的连接",
+                    modifier = Modifier.fillMaxWidth().padding(start = 14.dp, bottom = 9.dp),
+                    style = type.labelLarge,
+                    color = colors.onSurfaceVariant,
+                )
+                GlassPanel(Modifier.fillMaxWidth()) {
+                    Column(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
+                        state.connections.forEach { connection ->
+                            ConnectionRow(
+                                connection = connection,
+                                active = connection.id == state.activeConnectionId,
+                                enabled = enabled,
+                                onSwitch = { onSwitch(connection.id) },
+                            )
+                            HorizontalDivider(
+                                modifier = Modifier.padding(start = 54.dp, end = 18.dp),
+                                color = colors.outlineVariant.copy(alpha = 0.65f),
+                            )
+                        }
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clickable(enabled = enabled, role = Role.Button, onClick = onAdd)
+                                .heightIn(min = 54.dp).padding(horizontal = 18.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            val tint = if (enabled) colors.onSurface else colors.onSurfaceVariant
+                            Icon(Icons.Outlined.Add, null, Modifier.size(22.dp), tint = tint)
+                            Text("添加连接", style = type.titleMedium, color = tint)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+                TextButton(
+                    onClick = onForget,
+                    enabled = enabled,
+                    colors = ButtonDefaults.textButtonColors(contentColor = colors.error),
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Icon(Icons.Outlined.LinkOff, null, Modifier.size(19.dp))
+                    Spacer(Modifier.width(7.dp))
+                    Text("忘记设备")
+                }
+                Spacer(Modifier.height(16.dp))
+                Text("DSH 远程接力 " + BuildConfig.VERSION_NAME, style = type.bodySmall, color = colors.onSurfaceVariant)
             }
         }
-        SectionCard {
-            Text(state.activeConnectionName ?: "当前连接", style = MaterialTheme.typography.titleMedium)
-            StatusLabel(title, tone)
-            Text(hint, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-            if (state.online) state.writePausedReason?.let {
-                Text(it, style = MaterialTheme.typography.bodySmall, color = colors.tertiary)
-            }
-            OutlinedButton(
-                onClick = onReconnect,
-                enabled = !state.mutationBusy && state.link in setOf(Link.Unreachable, Link.CertificateError),
-                shape = MaterialTheme.shapes.small,
-            ) { Text("重新连接") }
-        }
-        SectionCard {
-            Text("当前设备授权", style = MaterialTheme.typography.titleMedium)
-            TextButton(
-                onClick = onForget,
-                enabled = !state.mutationBusy,
-                colors = ButtonDefaults.textButtonColors(contentColor = colors.error),
-                contentPadding = PaddingValues(horizontal = 7.dp),
-            ) {
-                Icon(Icons.Outlined.LinkOff, null, Modifier.size(19.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("忘记设备")
-            }
-        }
-        Text("DSH 远程接力 " + BuildConfig.VERSION_NAME, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
     }
 }
 
 @Composable
-private fun SectionColumn(content: @Composable ColumnScope.() -> Unit) {
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-        Column(
-            modifier = Modifier.widthIn(max = 740.dp).fillMaxWidth()
-                .verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(13.dp),
-            content = content,
-        )
-    }
-}
-
-@Composable
-private fun SectionCard(content: @Composable ColumnScope.() -> Unit) {
+private fun ConnectionRow(connection: ConnectionOption, active: Boolean, enabled: Boolean, onSwitch: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.medium,
-        color = colors.surface,
-        border = BorderStroke(1.dp, colors.outlineVariant),
+    val type = MaterialTheme.typography
+    val action = if (active) Modifier else Modifier.clickable(
+        enabled = enabled, role = Role.Button, onClickLabel = "切换到" + connection.name, onClick = onSwitch,
+    )
+    Row(
+        Modifier.fillMaxWidth().then(action).heightIn(min = 70.dp).padding(horizontal = 18.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp), content = content)
+        Icon(Icons.Outlined.Computer, null, Modifier.size(22.dp), tint = colors.onSurfaceVariant)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(connection.name, style = if (active) type.titleMedium else type.bodyLarge)
+            Text(connection.relayAddress, style = type.bodySmall, color = colors.onSurfaceVariant)
+        }
+        if (active) {
+            Icon(Icons.Outlined.Check, "使用中", Modifier.size(22.dp), tint = colors.onSurface)
+        } else {
+            Text("切换", style = type.labelLarge, color = if (enabled) colors.onSurface else colors.onSurfaceVariant)
+        }
     }
 }

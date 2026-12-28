@@ -27,7 +27,7 @@ class RemoteProtocolTest {
         assertEquals(keyText, RemoteCrypto.encodeKey(key))
         assertNull(RemoteCrypto.parseKey("$keyText="))
         assertNull(RemoteCrypto.parseKey(keyText.dropLast(1) + "9"))
-        assertEquals("https://150.158.155.182/", relayOrigin("https://150.158.155.182")?.toString())
+        assertEquals("https://192.0.2.10/", relayOrigin("https://192.0.2.10")?.toString())
         assertNull(relayOrigin("http://example.com"))
         assertNull(relayOrigin("https://example.com/other"))
         assertNull(relayOrigin("https://user:password@example.com"))

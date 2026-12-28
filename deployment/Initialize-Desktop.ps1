@@ -26,7 +26,7 @@ if (-not $bootstrap.desktopToken) {
     throw 'Incomplete bootstrap data.'
 }
 @{
-    relayUrl = 'https://150.158.155.182'
+    relayUrl = 'https://' + $env:DSH_RELAY_PUBLIC_HOST.ToLowerInvariant()
     desktopToken = $bootstrap.desktopToken
 } | ConvertTo-Json | Set-Content -LiteralPath $desktopPath -Encoding utf8NoBOM
 Protect-LocalFile $desktopPath
@@ -35,4 +35,4 @@ try {
 } catch {
     Write-Warning 'Local configuration is ready; cleaning up the server bootstrap file requires retrying clear-bootstrap.'
 }
-Write-Output 'Desktop setup authorization saved. Sign in from the DSH plugin and Android with the same ID and password.'
+Write-Output 'Desktop setup authorization saved. Sign in to the DSH plugin, then connect from Android or another PC.'

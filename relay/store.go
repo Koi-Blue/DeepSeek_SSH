@@ -23,13 +23,17 @@ type account struct {
 }
 
 type device struct {
-	ID          string `json:"id"`
-	DesktopID   string `json:"desktopId"`
-	Username    string `json:"username"`
-	Role        string `json:"role"`
-	Name        string `json:"name"`
-	TokenDigest string `json:"tokenDigest"`
-	LinkID      string `json:"linkId,omitempty"`
+	ID            string `json:"id"`
+	DesktopID     string `json:"desktopId"`
+	Username      string `json:"username"`
+	Role          string `json:"role"`
+	Name          string `json:"name"`
+	TokenDigest   string `json:"tokenDigest,omitempty"`
+	LinkID        string `json:"linkId,omitempty"`
+	AccessDigest  string `json:"accessDigest,omitempty"`
+	AccessUntil   int64  `json:"accessUntil,omitempty"`
+	RefreshDigest string `json:"refreshDigest,omitempty"`
+	RefreshUntil  int64  `json:"refreshUntil,omitempty"`
 }
 
 type enrollment struct {
@@ -264,11 +268,26 @@ func (s store) pair(input pairInput) (pairResult, error) {
 }
 
 func (s store) authenticate(token string) (device, error) {
+	return s.authenticateDevice(token, false)
+}
+
+func (s store) authenticateDevice(token string, allowRefresh bool) (device, error) {
 	digest := getDigest(token)
 	var identity device
 	err := s.access(false, func(current *state) error {
+		now := time.Now().Unix()
 		for _, entry := range current.Devices {
-			if sameSecret(entry.TokenDigest, digest) {
+			matches := sameSecret(entry.TokenDigest, digest)
+			if entry.Role == "pc" {
+				// Never accept legacy PC tokens issued without host approval.
+				matches = entry.LinkID != "" && entry.RefreshUntil > now && entry.RefreshDigest != "" &&
+					((entry.AccessUntil > now && sameSecret(entry.AccessDigest, digest)) ||
+						(allowRefresh && sameSecret(entry.RefreshDigest, digest)))
+			}
+			if matches {
+				if entry.LinkID != "" && !current.Links[entry.LinkID].contains(entry) {
+					return errCredentials
+				}
 				identity = entry
 				return nil
 			}
@@ -278,17 +297,21 @@ func (s store) authenticate(token string) (device, error) {
 	return identity, err
 }
 
-func (s store) revoke(phoneID string) error {
+func (s store) revoke(role, id string) error {
 	return s.access(true, func(current *state) error {
-		phone, exists := current.Devices[phoneID]
-		if !exists || phone.Role != "phone" {
+		controller, exists := current.Devices[id]
+		if !exists || !isController(role) || controller.Role != role {
 			return errCredentials
 		}
-		if phone.LinkID != "" {
-			current.deleteLink(current.Links[phone.LinkID])
+		if controller.LinkID != "" {
+			link := current.Links[controller.LinkID]
+			if !link.contains(controller) {
+				return errCredentials
+			}
+			current.deleteLink(link)
 			return nil
 		}
-		delete(current.Devices, phoneID)
+		delete(current.Devices, id)
 		return nil
 	})
 }

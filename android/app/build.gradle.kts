@@ -16,8 +16,8 @@ android {
         applicationId = "dev.deepseek.pocket.remote"
         minSdk = 26
         targetSdk = 36
-        versionCode = 7
-        versionName = "1.4.2"
+        versionCode = 9
+        versionName = "1.6.0"
         buildConfigField("String", "DEFAULT_RELAY", "\"$defaultRelay\"")
     }
     buildFeatures {

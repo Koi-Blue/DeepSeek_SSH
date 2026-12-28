@@ -1,6 +1,7 @@
 import WebSocket from '../vendor/ws/index.js';
 import { open, seal } from './box.mjs';
 import { OperationError } from './operation-error.mjs';
+import { validDeviceId } from './desktop-binding.mjs';
 
 const FRAME_ID = /^[a-zA-Z0-9._:-]{1,128}$/;
 const MAX_ACTIVE_REQUESTS = 16;
@@ -8,31 +9,7 @@ const HEARTBEAT_MS = 8_000;
 const MAX_INACTIVITY_MS = 32_000;
 
 export function connectRelay(configuration, operations, onState, onPresence, Socket = WebSocket) {
-  let socket;
-  let heartbeat;
-  let reconnectTimer;
-  let stopped = false;
-  let retryDelay = 1_000;
-  let lastActivity = 0;
   const pending = new Map();
-
-  function send(ws, frame) {
-    if (stopped || ws.readyState !== WebSocket.OPEN) return;
-    if (ws.bufferedAmount > 1024 * 1024) {
-      ws.terminate();
-      return;
-    }
-    ws.send(JSON.stringify(frame), error => {
-      if (error && ws.readyState === WebSocket.OPEN) ws.terminate();
-    });
-  }
-
-  function sendStatus(ws) {
-    onState('online');
-    // Keep the scoped request channel available during a Host capability
-    // failure so the phone can receive the reason and any supported reads.
-    send(ws, { type: 'desktop.status', ready: true });
-  }
 
   async function handleRequest(request) {
     try {
@@ -57,24 +34,32 @@ export function connectRelay(configuration, operations, onState, onPresence, Soc
     }
   }
 
-  async function onMessage(ws, data, isBinary) {
-    if (isBinary || stopped || ws !== socket) return;
-    lastActivity = Date.now();
-    let request;
-    try {
-      request = JSON.parse(data.toString('utf8'));
-    } catch {
+  async function onMessage(request, respond) {
+    if (request?.type === 'pc.approval') {
+      const { requestId, deviceName, code, expiresAt } = request;
+      if (requestId === '') onPresence(null, request.type);
+      else if (validDeviceId(requestId) && typeof deviceName === 'string' && deviceName.length <= 120
+          && typeof code === 'string' && /^\d{6}$/.test(code) && Number.isFinite(Date.parse(expiresAt))) {
+        onPresence({ requestId, deviceName, code, expiresAt }, request.type);
+      }
       return;
     }
-    if (request?.type === 'phone.presence' && typeof request.linked === 'boolean'
+    if (['phone.presence', 'pc.presence'].includes(request?.type) && typeof request.linked === 'boolean'
         && typeof request.online === 'boolean') {
-      onPresence({ linked: request.linked, online: request.linked && request.online });
+      const peer = { linked: request.linked, online: request.linked && request.online };
+      if (request.type === 'pc.presence' && peer.linked && validDeviceId(request.pcId)) {
+        peer.pcId = request.pcId;
+        if (typeof request.deviceName === 'string') peer.deviceName = request.deviceName.slice(0, 120);
+      } else if (request.type === 'phone.presence' && Number.isFinite(Date.parse(request.allowUntil))) {
+        peer.allowUntil = request.allowUntil;
+      }
+      onPresence(peer, request.type);
       return;
     }
     if (request?.type !== 'request' || typeof request.id !== 'string' || typeof request.phoneId !== 'string'
         || !FRAME_ID.test(request.id) || !FRAME_ID.test(request.phoneId)) return;
 
-    const key = request.id;
+    const key = JSON.stringify([request.phoneId, request.id]);
     let result = pending.get(key);
     if (result && result.box !== request.box) {
       // A legitimate retry may have a fresh IV. Authenticate it before sharing
@@ -95,17 +80,44 @@ export function connectRelay(configuration, operations, onState, onPresence, Soc
     }
     const payload = result ? await result.response : { ok: false, error: '桌面端正忙，请稍后重试。' };
     const box = seal(configuration.contentKey, 'response', request.id, payload);
-    send(ws, { type: 'response', phoneId: request.phoneId, id: request.id, box });
+    respond({ type: 'response', phoneId: request.phoneId, id: request.id, box });
+  }
+
+  return connectSocket(configuration, {
+    onState, onMessage, token: configuration.desktopToken, maxPayload: 512 * 1024,
+    // Keep the channel available for supported reads even if DSH pauses writes.
+    status: { type: 'desktop.status', ready: true, pcApproval: true },
+  }, Socket).close;
+}
+
+export function connectSocket(configuration, { onState, onMessage, token, maxPayload, status }, Socket = WebSocket) {
+  let socket;
+  let heartbeat;
+  let reconnectTimer;
+  let stopped = false;
+  let retryDelay = 1_000;
+  let lastActivity = 0;
+
+  function send(frame, ws = socket) {
+    if (stopped || ws !== socket || ws.readyState !== WebSocket.OPEN) return false;
+    if (ws.bufferedAmount > 1024 * 1024) {
+      ws.terminate();
+      return false;
+    }
+    ws.send(JSON.stringify(frame), error => {
+      if (error && ws.readyState === WebSocket.OPEN) ws.terminate();
+    });
+    return true;
   }
 
   function reconnect() {
     if (stopped) return;
     onState('connecting');
     const ws = new Socket(configuration.socketUrl, {
-      headers: { authorization: `Bearer ${configuration.desktopToken}` },
+      headers: { authorization: `Bearer ${token}` },
       ca: configuration.ca,
       perMessageDeflate: false,
-      maxPayload: 512 * 1024,
+      maxPayload,
       followRedirects: false,
       handshakeTimeout: 12_000,
     });
@@ -116,22 +128,30 @@ export function connectRelay(configuration, operations, onState, onPresence, Soc
       ws.terminate();
     });
     ws.on('open', () => {
+      if (stopped || ws !== socket) return;
       retryDelay = 1_000;
       lastActivity = Date.now();
-      sendStatus(ws);
+      onState('online');
+      if (status) send(status);
       heartbeat = setInterval(() => {
         if (Date.now() - lastActivity > MAX_INACTIVITY_MS) {
           ws.terminate();
           return;
         }
         ws.ping();
-        sendStatus(ws);
+        if (status) send(status);
       }, HEARTBEAT_MS);
       heartbeat.unref();
     });
     ws.on('pong', () => { lastActivity = Date.now(); });
-    ws.on('message', (data, isBinary) => {
-      void onMessage(ws, data, isBinary).catch(() => {});
+    ws.on('message', async (data, isBinary) => {
+      if (isBinary || stopped || ws !== socket) return;
+      lastActivity = Date.now();
+      try {
+        await onMessage(JSON.parse(data.toString('utf8')), frame => send(frame, ws));
+      } catch {
+        // Ignore malformed frames. An async response belongs only to this socket.
+      }
     });
     ws.on('error', () => {
       // The close handler owns reconnection. Never log bearer headers or frames.
@@ -139,6 +159,10 @@ export function connectRelay(configuration, operations, onState, onPresence, Soc
     ws.on('close', code => {
       clearInterval(heartbeat);
       if (stopped) return;
+      if (!status && (rejected || code === 4403)) {
+        onState('expired');
+        return;
+      }
       if (rejected || code === 4401) {
         onState('rejected');
         return;
@@ -151,10 +175,11 @@ export function connectRelay(configuration, operations, onState, onPresence, Soc
   }
 
   reconnect();
-  return () => {
+  function close() {
     stopped = true;
     clearInterval(heartbeat);
     clearTimeout(reconnectTimer);
     if (socket && socket.readyState !== WebSocket.CLOSED) socket.terminate();
-  };
+  }
+  return { send, close };
 }

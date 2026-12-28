@@ -8,8 +8,14 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import WebSocket from '../desktop-link/vendor/ws/index.js';
 import { open, seal } from '../desktop-link/src/box.mjs';
 
+const publicHost = process.env.DSH_RELAY_PUBLIC_HOST?.toLowerCase();
+assert(publicHost && publicHost.length <= 253 && publicHost.split('.').every(
+    label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)),
+    'Set DSH_RELAY_PUBLIC_HOST to a bare DNS name or IPv4 address.');
 const actualConfig = join(process.env.LOCALAPPDATA, 'DeepSeek_SSH', 'desktop.json');
 const { relayUrl, desktopToken } = JSON.parse(await readFile(actualConfig, 'utf8'));
+assert(relayUrl === 'https://' + publicHost && new URL(relayUrl).hostname === publicHost,
+    'Public host does not match the local relay configuration.');
 const home = process.argv[2];
 assert(home, 'Pass an isolated DSH home with the plugin installed');
 const profile = join(home, 'profiles', 'desktop');
@@ -124,6 +130,7 @@ async function request(op, args = {}) {
 try {
     await writeFile(settings, JSON.stringify({ relayUrl, desktopToken }));
     assert.equal((await relay('/healthz')).status, 200);
+    assert.equal((await relay('/v2/pc/refresh', { method: 'POST' })).status, 401);
     assert.equal((await relay('/v1/pair', { method: 'POST' })).status, 410);
     assert.equal((await signIn(passwordProof)).status, 404);
     await startHost();
@@ -131,6 +138,8 @@ try {
     assert.equal(registered.status, 200, 'Plug-in rejected local shared ID registration');
     ownsTestPair = true;
     assert.equal((await signIn(randomBytes(32).toString('base64url'))).status, 401);
+    assert.equal((await signIn(passwordProof)).status, 403);
+    assert.equal((await mutate('phone-allow')).status, 200);
     const authenticated = await signIn(passwordProof);
     assert.equal(authenticated.status, 200);
     ({ token } = await authenticated.json());

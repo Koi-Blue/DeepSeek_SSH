@@ -1,7 +1,7 @@
 {
   "meta": {
-    "title": "手机接力",
-    "description": "在安卓上查看和继续这台电脑上的 DSH 会话。",
+    "title": "远程接力",
+    "description": "向手机或其他电脑共享本机 DSH 会话，也可连接另一台电脑续接会话。",
     "detail": "DETAIL.md"
   }
 }

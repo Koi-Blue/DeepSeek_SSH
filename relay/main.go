@@ -44,7 +44,7 @@ func run(args []string) error {
 		return serve(db)
 	case "provision":
 		username := flags.String("username", "", "new account name")
-		name := flags.String("desktop-name", "Windows", "name of the Windows device")
+		name := flags.String("desktop-name", "Desktop", "name of the DSH host")
 		output := flags.String("output", "", "new private file for the credentials")
 		if err := parseFlags(flags, args[1:]); err != nil {
 			return err
@@ -80,11 +80,19 @@ func run(args []string) error {
 		})
 	case "revoke":
 		phone := flags.String("phone-id", "", "registered phone ID")
+		pc := flags.String("pc-id", "", "registered PC controller ID")
 		if err := parseFlags(flags, args[1:]); err != nil {
 			return err
 		}
-		if err := db.revoke(*phone); errors.Is(err, errCredentials) {
-			return errors.New("phone was not found")
+		if (*phone == "") == (*pc == "") {
+			return errors.New("provide exactly one of --phone-id or --pc-id")
+		}
+		role, id := "phone", *phone
+		if *pc != "" {
+			role, id = "pc", *pc
+		}
+		if err := db.revoke(role, id); errors.Is(err, errCredentials) {
+			return fmt.Errorf("%s was not found", role)
 		} else {
 			return err
 		}

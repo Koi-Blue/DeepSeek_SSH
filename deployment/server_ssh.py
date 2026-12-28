@@ -1,15 +1,30 @@
 """Operate the configured relay server through its known SSH host key."""
 
 import argparse
+import ipaddress
+import os
 import pathlib
 import re
+import shlex
 import sys
 
 import paramiko
 
 
-HOST = "150.158.155.182"
 REMOTE_DIR = "/opt/dsh-relay"
+
+
+def host_name(name):
+    value = os.environ.get(name, "")
+    label = r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?"
+    if len(value) > 253 or not re.fullmatch(rf"{label}(?:\.{label})*", value):
+        raise SystemExit(f"Set {name} to a bare DNS name or IPv4 address without a scheme, port or path.")
+    if re.fullmatch(r"[0-9.]+", value):
+        try:
+            ipaddress.IPv4Address(value)
+        except ValueError:
+            raise SystemExit(f"Invalid IPv4 address in {name}.") from None
+    return value.lower()
 
 
 def run(connection, command, input_line=None):
@@ -35,6 +50,8 @@ def main():
     options = parser.parse_args()
     if options.enable_invites and options.mode != "deploy":
         parser.error("Invitation setup requires deploy mode.")
+    ssh_host = host_name("DSH_RELAY_SSH_HOST")
+    public_host = host_name("DSH_RELAY_PUBLIC_HOST")
 
     with paramiko.SSHClient() as connection:
         connection.load_system_host_keys(str(pathlib.Path.home() / ".ssh/known_hosts"))
@@ -48,7 +65,7 @@ def main():
             if not re.fullmatch(r"[0-9a-f]{64}", admin_digest):
                 raise SystemExit("Missing or invalid local relay admin password digest.")
         connection.connect(
-            HOST,
+            ssh_host,
             username="root",
             password=password,
             look_for_keys=False,
@@ -129,7 +146,9 @@ def main():
             transfer.chmod(upload, 0o600)
 
         flags = " --enable-invites" if options.enable_invites else ""
-        return run(connection, f"/bin/bash -n {upload} && /bin/bash {upload}{flags}; result=$?; rm -f {upload}; exit \"$result\"", admin_digest)
+        command = (f"/bin/bash -n {upload} && DSH_RELAY_PUBLIC_HOST={shlex.quote(public_host)} "
+                   f"/bin/bash {upload}{flags}; result=$?; rm -f {upload}; exit \"$result\"")
+        return run(connection, command, admin_digest)
 
 
 if __name__ == "__main__":

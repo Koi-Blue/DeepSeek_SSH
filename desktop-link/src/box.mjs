@@ -3,7 +3,9 @@ import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 const BOX_FORMAT = /^[a-zA-Z0-9_-]+$/;
 const IV_BYTES = 12;
 const TAG_BYTES = 16;
-const MAX_REQUEST_CHARS = 88_000;
+export const MAX_REQUEST_CHARS = 88_000;
+// A single history page alone can contain 160 KiB of plaintext.
+export const MAX_RESPONSE_CHARS = 2 * 1024 * 1024;
 
 function aad(direction, id) {
   return Buffer.from(`dsh-remote-v1:${direction}:${id}`, 'utf8');
@@ -27,7 +29,8 @@ export function seal(key, direction, id, value) {
 }
 
 export function open(key, direction, id, box) {
-  if (typeof box !== 'string' || box.length > MAX_REQUEST_CHARS || !BOX_FORMAT.test(box)) {
+  const limit = direction === 'response' ? MAX_RESPONSE_CHARS : MAX_REQUEST_CHARS;
+  if (typeof box !== 'string' || box.length > limit || !BOX_FORMAT.test(box)) {
     throw new TypeError('Invalid encrypted frame');
   }
   const bytes = Buffer.from(box, 'base64url');

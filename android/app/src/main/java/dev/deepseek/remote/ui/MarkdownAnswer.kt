@@ -1,6 +1,5 @@
 package dev.deepseek.remote.ui
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -10,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -21,6 +21,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -34,9 +35,11 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import org.commonmark.ext.gfm.strikethrough.Strikethrough
 import org.commonmark.ext.gfm.strikethrough.StrikethroughExtension
 import org.commonmark.ext.gfm.tables.TableBlock
@@ -148,7 +151,7 @@ internal fun MarkdownAnswer(text: String) {
 }
 
 @Composable
-private fun MarkdownBlocks(node: Node, spacing: Int = 10) {
+private fun MarkdownBlocks(node: Node, spacing: Int = 13) {
     Column(verticalArrangement = Arrangement.spacedBy(spacing.dp)) {
         for (block in node.children()) MarkdownBlock(block)
     }
@@ -165,7 +168,11 @@ private fun MarkdownBlock(node: Node) {
                 3 -> typography.titleMedium
                 else -> typography.titleSmall
             }
-            Text(markdownStyledText(node), Modifier.semantics { heading() }, style = style)
+            Text(
+                markdownStyledText(node),
+                Modifier.padding(top = if (node.previous == null) 0.dp else 6.dp).semantics { heading() },
+                style = style,
+            )
         }
         is Paragraph -> Text(markdownStyledText(node), style = MaterialTheme.typography.bodyLarge)
         is FencedCodeBlock -> CodeBlock(node.literal, node.info.orEmpty().substringBefore(' ').take(32))
@@ -197,15 +204,30 @@ private fun markdownStyledText(node: Node): AnnotatedString {
 @Composable
 private fun CodeBlock(literal: String, language: String = "") {
     val colors = MaterialTheme.colorScheme
-    Surface(color = colors.surfaceContainerHigh, shape = MaterialTheme.shapes.small, modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (language.isNotBlank()) {
-                Text(language, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+    val code = remember(literal) { literal.removeSuffix("\n") }
+    Surface(
+        color = colors.surfaceContainer, contentColor = colors.onSurface,
+        shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column {
+            DisableSelection {
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 15.dp, end = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        language.ifBlank { "代码" }, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium,
+                        color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    CopyTextButton(code, "复制代码")
+                }
             }
             Text(
-                literal.removeSuffix("\n"),
-                Modifier.horizontalScroll(rememberScrollState()),
-                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                code,
+                Modifier.padding(start = 15.dp, end = 15.dp, bottom = 15.dp).horizontalScroll(rememberScrollState()),
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontFamily = FontFamily.Monospace, fontSize = 14.sp, lineHeight = 21.sp, letterSpacing = 0.sp,
+                ),
                 softWrap = false,
             )
         }
@@ -214,19 +236,13 @@ private fun CodeBlock(literal: String, language: String = "") {
 
 @Composable
 private fun QuoteBlock(node: BlockQuote) {
-    val colors = MaterialTheme.colorScheme
-    val stripe = colors.outline
-    Surface(
-        color = colors.surfaceContainerLow,
-        contentColor = colors.onSurfaceVariant,
-        shape = MaterialTheme.shapes.small,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Box(
-            Modifier.drawBehind { drawRect(stripe, size = Size(3.dp.toPx(), size.height)) }
-                .padding(start = 13.dp, end = 10.dp, top = 7.dp, bottom = 7.dp),
-        ) { MarkdownBlocks(node, spacing = 6) }
-    }
+    val stripe = MaterialTheme.colorScheme.outline.copy(alpha = 0.56f)
+    Box(
+        Modifier.fillMaxWidth().drawBehind {
+            val width = 3.dp.toPx()
+            drawRoundRect(stripe, size = Size(width, size.height), cornerRadius = CornerRadius(width / 2))
+        }.padding(start = 15.dp, top = 2.dp, bottom = 2.dp),
+    ) { MarkdownBlocks(node, spacing = 6) }
 }
 
 @Composable
@@ -271,26 +287,21 @@ private fun MarkdownTable(node: TableBlock) {
         }.toList()
     }
     val colors = MaterialTheme.colorScheme
-    Surface(
-        shape = MaterialTheme.shapes.small,
-        border = BorderStroke(1.dp, colors.outlineVariant),
-    ) {
+    Surface(shape = MaterialTheme.shapes.small, color = colors.surface.copy(alpha = 0.6f)) {
         Column(Modifier.horizontalScroll(rememberScrollState())) {
             for ((index, row) in rows.withIndex()) {
                 if (index > 0) HorizontalDivider(color = colors.outlineVariant)
-                Row {
+                Row(Modifier.background(if (row.firstOrNull()?.isHeader == true) colors.surfaceContainer else colors.surface)) {
                     for (cell in row) {
                         val textAlign = when (cell.alignment) {
                             TableCell.Alignment.RIGHT -> TextAlign.End
                             TableCell.Alignment.CENTER -> TextAlign.Center
                             else -> TextAlign.Start
                         }
-                        val style = if (cell.isHeader) MaterialTheme.typography.labelLarge else MaterialTheme.typography.bodySmall
+                        val style = if (cell.isHeader) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodyMedium
                         Text(
                             markdownStyledText(cell),
-                            Modifier.width(134.dp)
-                                .background(if (cell.isHeader) colors.surfaceContainerHigh else colors.surface)
-                                .padding(horizontal = 9.dp, vertical = 8.dp),
+                            Modifier.width(150.dp).padding(horizontal = 12.dp, vertical = 10.dp),
                             style = style,
                             textAlign = textAlign,
                         )

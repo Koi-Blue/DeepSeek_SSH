@@ -3,20 +3,46 @@ package main
 import (
 	"encoding/base64"
 	"errors"
+	"time"
 )
 
 var (
 	errDesktopNotRegistered = errors.New("desktop not registered")
 	errDesktopAlreadyLinked = errors.New("desktop already linked")
+	errPhoneApproval        = errors.New("phone approval required")
 )
 
 type matchedLink struct {
-	ID           string `json:"id"`
-	OwnerID      string `json:"ownerId"`
-	PasswordSalt string `json:"salt"`
-	PasswordHash string `json:"passwordHash"`
-	DesktopID    string `json:"desktopId"`
-	PhoneID      string `json:"phoneId,omitempty"`
+	ID               string `json:"id"`
+	OwnerID          string `json:"ownerId"`
+	PasswordSalt     string `json:"salt"`
+	PasswordHash     string `json:"passwordHash"`
+	DesktopID        string `json:"desktopId"`
+	PhoneID          string `json:"phoneId,omitempty"`
+	PCID             string `json:"pcId,omitempty"`
+	ApprovalRequired bool   `json:"approvalRequired,omitempty"`
+}
+
+func isController(role string) bool {
+	return role == "phone" || role == "pc"
+}
+
+// A relay predating PC support can drop pcId when rewriting state while
+// retaining the PC device record. A detached record must not grant access.
+func (link matchedLink) contains(d device) bool {
+	if link.ID == "" || d.ID == "" || link.ID != d.LinkID || link.DesktopID != d.DesktopID {
+		return false
+	}
+	switch d.Role {
+	case "desktop":
+		return d.ID == link.DesktopID
+	case "phone":
+		return d.ID == link.PhoneID
+	case "pc":
+		return d.ID == link.PCID
+	default:
+		return false
+	}
 }
 
 type matchInput struct {
@@ -47,8 +73,16 @@ func validMatchProof(proof string) bool {
 }
 
 func (s store) link(input matchInput, owner device) (pairResult, device, error) {
+	return s.linkWithApproval(input, owner, phoneWindow{}, false)
+}
+
+func (s store) linkWithApproval(input matchInput, owner device, window phoneWindow, protect bool) (pairResult, device, error) {
 	var old device
 	var result pairResult
+	// PC authorization is issued exclusively by claimPC after a host decision.
+	if input.Role != "desktop" && input.Role != "phone" {
+		return result, old, errCredentials
+	}
 	var observed matchedLink
 	if err := s.access(false, func(current *state) error {
 		observed = current.Links[input.ID]
@@ -56,7 +90,7 @@ func (s store) link(input matchInput, owner device) (pairResult, device, error) 
 	}); err != nil {
 		return result, old, err
 	}
-	if observed.ID == "" && input.Role == "phone" {
+	if observed.ID == "" && isController(input.Role) {
 		return result, old, errDesktopNotRegistered
 	}
 	if observed.ID != "" && input.Role == "desktop" && observed.OwnerID != owner.ID {
@@ -85,9 +119,9 @@ func (s store) link(input matchInput, owner device) (pairResult, device, error) 
 		}
 		// The hash was calculated outside the file lock. Only allow changing
 		// device records for the same link generation that was authenticated.
-		// A concurrent phone login can rotate a token but never those fields.
+		// A concurrent controller login can rotate a token but never those fields.
 		if link.DesktopID != observed.DesktopID {
-			if link.ID == "" && input.Role == "phone" {
+			if link.ID == "" && isController(input.Role) {
 				return errDesktopNotRegistered
 			}
 			if link.ID != "" && input.Role == "desktop" && link.OwnerID != owner.ID {
@@ -104,13 +138,20 @@ func (s store) link(input matchInput, owner device) (pairResult, device, error) 
 				DesktopID: randomSecret(15),
 			}
 		}
-		deviceID := link.DesktopID
-		if input.Role == "phone" {
-			if link.PhoneID == "" {
-				link.PhoneID = randomSecret(15)
-			}
-			deviceID = link.PhoneID
+		slot := &link.DesktopID
+		if input.Role == "desktop" && protect {
+			link.ApprovalRequired = true
 		}
+		if input.Role == "phone" {
+			if link.ApprovalRequired && (window.desktopID != link.DesktopID || !window.until.After(time.Now())) {
+				return errPhoneApproval
+			}
+			slot = &link.PhoneID
+		}
+		if *slot == "" {
+			*slot = randomSecret(15)
+		}
+		deviceID := *slot
 		old = current.Devices[deviceID]
 		result = pairResult{Token: randomSecret(32), DesktopID: link.DesktopID}
 		current.Devices[deviceID] = device{
@@ -124,21 +165,35 @@ func (s store) link(input matchInput, owner device) (pairResult, device, error) 
 }
 
 func (current *state) deleteLink(link matchedLink) []device {
-	removed := []device{current.Devices[link.DesktopID], current.Devices[link.PhoneID]}
+	var removed []device
+	for _, id := range []string{link.DesktopID, link.PhoneID, link.PCID} {
+		if id != "" {
+			removed = append(removed, current.Devices[id])
+			delete(current.Devices, id)
+		}
+	}
 	delete(current.Links, link.ID)
-	delete(current.Devices, link.DesktopID)
-	delete(current.Devices, link.PhoneID)
 	return removed
+}
+
+func (s store) logoutPC(identity device) error {
+	return s.access(true, func(current *state) error {
+		link := current.Links[identity.LinkID]
+		if identity.Role != "pc" || !link.contains(identity) || current.Devices[identity.ID] != identity {
+			return errCredentials
+		}
+		delete(current.Devices, identity.ID)
+		link.PCID = ""
+		current.Links[link.ID] = link
+		return nil
+	})
 }
 
 func (s store) forgetLink(identity device) ([]device, error) {
 	var removed []device
 	err := s.access(true, func(current *state) error {
-		if identity.LinkID == "" || current.Devices[identity.ID] != identity {
-			return errCredentials
-		}
-		link, exists := current.Links[identity.LinkID]
-		if !exists {
+		link := current.Links[identity.LinkID]
+		if identity.Role == "pc" || !link.contains(identity) || current.Devices[identity.ID] != identity {
 			return errCredentials
 		}
 		removed = current.deleteLink(link)

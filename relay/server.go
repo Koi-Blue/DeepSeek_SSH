@@ -17,12 +17,13 @@ import (
 const maxMessage = 2 * 1024 * 1024
 
 type wireMessage struct {
-	Type    string `json:"type"`
-	ID      string `json:"id,omitempty"`
-	PhoneID string `json:"phoneId,omitempty"`
-	Box     string `json:"box,omitempty"`
-	Ready   *bool  `json:"ready,omitempty"`
-	Error   string `json:"error,omitempty"`
+	Type       string `json:"type"`
+	ID         string `json:"id,omitempty"`
+	PhoneID    string `json:"phoneId,omitempty"` // v2 uses this routing field for both phone and PC controllers.
+	Box        string `json:"box,omitempty"`
+	Ready      *bool  `json:"ready,omitempty"`
+	PCApproval bool   `json:"pcApproval,omitempty"`
+	Error      string `json:"error,omitempty"`
 }
 
 type presenceMessage struct {
@@ -32,14 +33,15 @@ type presenceMessage struct {
 }
 
 type peer struct {
-	identity device
-	conn     *websocket.Conn
-	queue    chan []byte
-	cancel   context.CancelFunc
-	window   time.Time
-	requests int
-	ready    bool
-	revoked  bool
+	identity   device
+	conn       *websocket.Conn
+	queue      chan []byte
+	cancel     context.CancelFunc
+	window     time.Time
+	requests   int
+	ready      bool
+	pcApproval bool
+	revoked    bool
 }
 
 func (p *peer) enqueue(value any) {
@@ -55,12 +57,12 @@ func (p *peer) enqueue(value any) {
 	}
 }
 
-type requestKey struct{ phoneID, id string }
+type requestKey struct{ controllerID, id string }
 
 type pendingRequest struct {
-	desktop *peer
-	phone   *peer
-	until   time.Time
+	desktop    *peer
+	controller *peer
+	until      time.Time
 }
 
 type relay struct {
@@ -70,6 +72,8 @@ type relay struct {
 	mu            sync.Mutex
 	peers         map[string]*peer
 	pending       map[requestKey]pendingRequest
+	pcRequests    map[string]*pcRequest
+	phoneWindows  map[string]phoneWindow
 	lastSeen      map[string]time.Time
 	pairWindow    time.Time
 	pairCount     int
@@ -80,7 +84,9 @@ type relay struct {
 func newRelay(db store) *relay {
 	return &relay{
 		store: db, peers: make(map[string]*peer), pending: make(map[requestKey]pendingRequest),
-		lastSeen: make(map[string]time.Time), pairSlots: make(chan struct{}, 2),
+		pcRequests:   make(map[string]*pcRequest),
+		phoneWindows: make(map[string]phoneWindow),
+		lastSeen:     make(map[string]time.Time), pairSlots: make(chan struct{}, 2),
 		disableLegacy: envOr("DSH_RELAY_DISABLE_LEGACY", "0") == "1",
 	}
 }
@@ -94,7 +100,15 @@ func (r *relay) routes() http.Handler {
 	mux.HandleFunc("POST /v1/unpair", r.unpair)
 	mux.HandleFunc("GET /v1/socket", r.upgrade)
 	mux.HandleFunc("POST /v2/login", r.login)
+	mux.HandleFunc("POST /v2/logout", r.logout)
 	mux.HandleFunc("POST /v2/forget", r.forget)
+	mux.HandleFunc("POST /v2/pc/decision", r.pcDecision)
+	mux.HandleFunc("POST /v2/pc/claim", r.pcClaim)
+	mux.HandleFunc("POST /v2/pc/cancel", r.pcCancel)
+	mux.HandleFunc("POST /v2/pc/revoke", r.pcRevoke)
+	mux.HandleFunc("POST /v2/pc/refresh", r.pcRefresh)
+	mux.HandleFunc("POST /v2/phone/allow", r.phoneAllow)
+	mux.HandleFunc("POST /v2/phone/cancel", r.phoneCancel)
 	mux.HandleFunc("GET /v2/socket", r.upgrade)
 	if r.web != nil {
 		r.web.register(mux)
@@ -146,12 +160,24 @@ func (r *relay) pair(w http.ResponseWriter, req *http.Request) {
 }
 
 func (r *relay) authenticate(w http.ResponseWriter, req *http.Request) (device, bool) {
+	return r.authenticateDevice(w, req, false)
+}
+
+func bearer(w http.ResponseWriter, req *http.Request) (string, bool) {
 	value, prefix := strings.CutPrefix(req.Header.Get("Authorization"), "Bearer ")
 	if !prefix || !validToken(value, 43, 43) {
 		writeError(w, http.StatusUnauthorized, "unauthorized")
+		return "", false
+	}
+	return value, true
+}
+
+func (r *relay) authenticateDevice(w http.ResponseWriter, req *http.Request, allowRefresh bool) (device, bool) {
+	value, ok := bearer(w, req)
+	if !ok {
 		return device{}, false
 	}
-	identity, err := r.store.authenticate(value)
+	identity, err := r.store.authenticateDevice(value, allowRefresh)
 	if errors.Is(err, errCredentials) {
 		writeError(w, http.StatusUnauthorized, "unauthorized")
 		return device{}, false
@@ -175,7 +201,7 @@ func (r *relay) unpair(w http.ResponseWriter, req *http.Request) {
 		writeError(w, http.StatusForbidden, "phone_required")
 		return
 	}
-	if err := r.store.revoke(identity.ID); err != nil && !errors.Is(err, errCredentials) {
+	if err := r.store.revoke(identity.Role, identity.ID); err != nil && !errors.Is(err, errCredentials) {
 		log.Printf("unpair unavailable: %v", err)
 		writeError(w, http.StatusServiceUnavailable, "unpair_unavailable")
 		return
@@ -195,7 +221,8 @@ func (r *relay) upgrade(w http.ResponseWriter, req *http.Request) {
 		r.authMu.Unlock()
 		return
 	}
-	if identity.LinkID == "" && (req.URL.Path == "/v2/socket" || r.disableLegacy) {
+	if (identity.LinkID == "" && (req.URL.Path == "/v2/socket" || r.disableLegacy)) ||
+		(identity.Role == "pc" && req.URL.Path != "/v2/socket") {
 		r.authMu.Unlock()
 		writeError(w, http.StatusUnauthorized, "unauthorized")
 		return
@@ -215,14 +242,27 @@ func (r *relay) upgrade(w http.ResponseWriter, req *http.Request) {
 		r.disconnectLocked(existing)
 	}
 	r.peers[identity.ID] = p
-	if identity.Role == "phone" {
+	if isController(identity.Role) {
 		p.enqueue(r.presenceLocked(identity.DesktopID))
 	}
 	if identity.LinkID != "" {
-		r.sendPhonePresenceLocked(identity.DesktopID)
+		r.sendControllerPresenceLocked(identity.DesktopID, identity.Role)
+		if identity.Role == "desktop" {
+			if pending := r.pcRequests[identity.ID]; pending != nil && !pending.approved && pending.ExpiresAt.After(time.Now()) {
+				p.enqueue(pending.pcApproval)
+			}
+		}
 	}
 	r.mu.Unlock()
 	r.authMu.Unlock()
+	if identity.Role == "pc" {
+		timer := time.AfterFunc(time.Until(time.Unix(identity.AccessUntil, 0)), func() {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			r.expirePCLocked(p)
+		})
+		defer timer.Stop()
+	}
 	defer func() {
 		r.mu.Lock()
 		r.disconnectLocked(p)
@@ -297,12 +337,12 @@ func (r *relay) disconnectLocked(p *peer) {
 		r.failDesktopRequestsLocked(p)
 	} else {
 		for key, pending := range r.pending {
-			if pending.phone == p {
+			if pending.controller == p {
 				delete(r.pending, key)
 			}
 		}
 		if p.identity.LinkID != "" && !p.revoked {
-			r.sendPhonePresenceLocked(p.identity.DesktopID)
+			r.sendControllerPresenceLocked(p.identity.DesktopID, p.identity.Role)
 		}
 	}
 }
@@ -318,9 +358,9 @@ func (r *relay) presenceLocked(desktopID string) presenceMessage {
 
 func (r *relay) broadcastPresenceLocked(desktopID string) {
 	msg := r.presenceLocked(desktopID)
-	for _, phone := range r.peers {
-		if phone.identity.Role == "phone" && phone.identity.DesktopID == desktopID {
-			phone.enqueue(msg)
+	for _, controller := range r.peers {
+		if isController(controller.identity.Role) && controller.identity.DesktopID == desktopID {
+			controller.enqueue(msg)
 		}
 	}
 }
@@ -329,7 +369,7 @@ func (r *relay) failDesktopRequestsLocked(p *peer) {
 	for key, pending := range r.pending {
 		if pending.desktop == p {
 			delete(r.pending, key)
-			pending.phone.enqueue(wireMessage{Type: "error", ID: key.id, Error: "desktop_disconnected"})
+			pending.controller.enqueue(wireMessage{Type: "error", ID: key.id, Error: "desktop_disconnected"})
 		}
 	}
 }
@@ -341,6 +381,10 @@ func (r *relay) process(p *peer, msg wireMessage) bool {
 	if r.peers[p.identity.ID] != p {
 		return p.revoked
 	}
+	if p.identity.Role == "pc" && p.identity.AccessUntil <= now.Unix() {
+		r.expirePCLocked(p)
+		return true
+	}
 	if now.Sub(p.window) >= 10*time.Second {
 		p.window, p.requests = now, 0
 	}
@@ -348,38 +392,38 @@ func (r *relay) process(p *peer, msg wireMessage) bool {
 	if p.requests > 80 {
 		return false
 	}
-	if p.identity.Role == "phone" {
-		return r.phoneRequestLocked(p, msg, now)
+	if isController(p.identity.Role) {
+		return r.controllerRequestLocked(p, msg, now)
 	}
-	return r.desktopMessageLocked(p, msg, now)
+	return p.identity.Role == "desktop" && r.desktopMessageLocked(p, msg, now)
 }
 
-func (r *relay) phoneRequestLocked(phone *peer, msg wireMessage, now time.Time) bool {
+func (r *relay) controllerRequestLocked(controller *peer, msg wireMessage, now time.Time) bool {
 	if msg.Type != "request" || !validToken(msg.ID, 1, 100) || !validToken(msg.Box, 38, maxMessage-1024) {
 		return false
 	}
-	desk := r.peers[phone.identity.DesktopID]
+	desk := r.peers[controller.identity.DesktopID]
 	if desk == nil || !desk.ready {
-		phone.enqueue(wireMessage{Type: "error", ID: msg.ID, Error: "desktop_offline"})
+		controller.enqueue(wireMessage{Type: "error", ID: msg.ID, Error: "desktop_offline"})
 		return true
 	}
-	key := requestKey{phone.identity.ID, msg.ID}
+	key := requestKey{controller.identity.ID, msg.ID}
 	if _, exists := r.pending[key]; exists {
-		phone.enqueue(wireMessage{Type: "error", ID: msg.ID, Error: "duplicate_pending_request"})
+		controller.enqueue(wireMessage{Type: "error", ID: msg.ID, Error: "duplicate_pending_request"})
 		return true
 	}
 	inFlight := 0
 	for id := range r.pending {
-		if id.phoneID == phone.identity.ID {
+		if id.controllerID == controller.identity.ID {
 			inFlight++
 		}
 	}
 	if inFlight >= 6 || len(r.pending) >= 80 {
-		phone.enqueue(wireMessage{Type: "error", ID: msg.ID, Error: "too_many_pending_requests"})
+		controller.enqueue(wireMessage{Type: "error", ID: msg.ID, Error: "too_many_pending_requests"})
 		return true
 	}
-	r.pending[key] = pendingRequest{desktop: desk, phone: phone, until: now.Add(75 * time.Second)}
-	desk.enqueue(wireMessage{Type: "request", ID: msg.ID, PhoneID: phone.identity.ID, Box: msg.Box})
+	r.pending[key] = pendingRequest{desktop: desk, controller: controller, until: now.Add(75 * time.Second)}
+	desk.enqueue(wireMessage{Type: "request", ID: msg.ID, PhoneID: controller.identity.ID, Box: msg.Box})
 	return true
 }
 
@@ -388,6 +432,12 @@ func (r *relay) desktopMessageLocked(desk *peer, msg wireMessage, now time.Time)
 	case "desktop.status":
 		if msg.Ready == nil {
 			return false
+		}
+		if msg.PCApproval && !desk.pcApproval && desk.identity.LinkID != "" {
+			if err := r.store.enableApproval(desk.identity); err != nil {
+				return false
+			}
+			desk.pcApproval = true
 		}
 		wasReady := desk.ready
 		desk.ready = *msg.Ready
@@ -408,15 +458,15 @@ func (r *relay) desktopMessageLocked(desk *peer, msg wireMessage, now time.Time)
 		request, exists := r.pending[key]
 		if exists && request.desktop == desk {
 			delete(r.pending, key)
-			request.phone.enqueue(wireMessage{Type: "response", ID: msg.ID, Box: msg.Box})
+			request.controller.enqueue(wireMessage{Type: "response", ID: msg.ID, Box: msg.Box})
 		}
 	case "event":
 		if !validToken(msg.PhoneID, 1, 100) || !validToken(msg.Box, 38, maxMessage-1024) {
 			return false
 		}
-		phone := r.peers[msg.PhoneID]
-		if phone != nil && phone.identity.Role == "phone" && phone.identity.DesktopID == desk.identity.ID {
-			phone.enqueue(wireMessage{Type: "event", Box: msg.Box})
+		controller := r.peers[msg.PhoneID]
+		if controller != nil && isController(controller.identity.Role) && controller.identity.DesktopID == desk.identity.ID {
+			controller.enqueue(wireMessage{Type: "event", Box: msg.Box})
 		}
 	default:
 		return false
@@ -448,26 +498,48 @@ func (r *relay) sweep(now time.Time) {
 	r.mu.Unlock()
 	if len(snapshot) > 0 {
 		var devices map[string]device
+		var links map[string]matchedLink
 		err := r.store.access(false, func(current *state) error {
 			devices = current.Devices
+			links = current.Links
 			return nil
 		})
 		r.mu.Lock()
 		for _, p := range snapshot {
-			if err == nil && devices[p.identity.ID] != p.identity && p.identity.LinkID != "" {
+			current := devices[p.identity.ID]
+			active := current == p.identity
+			if p.identity.Role == "pc" {
+				// A refresh leaves existing sockets valid until their original deadline.
+				active = current.Role == "pc" && current.ID == p.identity.ID &&
+					current.RefreshDigest == p.identity.RefreshDigest && current.RefreshUntil > now.Unix()
+			}
+			if err == nil && p.identity.LinkID != "" && (!active || !links[p.identity.LinkID].contains(p.identity)) {
 				r.revokePeerLocked(p)
-			} else if err != nil || devices[p.identity.ID] != p.identity {
+			} else if err != nil || !active {
 				r.disconnectLocked(p)
+			} else if p.identity.Role == "pc" && p.identity.AccessUntil <= now.Unix() {
+				r.expirePCLocked(p)
 			}
 		}
 		r.mu.Unlock()
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	for id, request := range r.pcRequests {
+		if !request.ExpiresAt.After(now) {
+			r.removePCRequestLocked(id)
+		}
+	}
+	for id, window := range r.phoneWindows {
+		if !window.until.After(now) {
+			delete(r.phoneWindows, id)
+			r.sendControllerPresenceLocked(window.desktopID, "phone")
+		}
+	}
 	for key, pending := range r.pending {
 		if !pending.until.After(now) {
 			delete(r.pending, key)
-			pending.phone.enqueue(wireMessage{Type: "error", ID: key.id, Error: "request_timed_out"})
+			pending.controller.enqueue(wireMessage{Type: "error", ID: key.id, Error: "request_timed_out"})
 		}
 	}
 }
